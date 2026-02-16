@@ -1,0 +1,411 @@
+{
+  "device": "esp32_sensor",
+  "captured_at": "2025-12-18T04:04:29.874Z",
+  "data_points": [
+    {
+      "timestamp": "20:03:08",
+      "voltage": 3.125999,
+      "current": 0.12804
+    },
+    {
+      "timestamp": "20:03:09",
+      "voltage": 3.182999,
+      "current": 0.13132
+    },
+    {
+      "timestamp": "20:03:10",
+      "voltage": 3.269999,
+      "current": 0.1278
+    },
+    {
+      "timestamp": "20:03:11",
+      "voltage": 3.3,
+      "current": 0.128
+    },
+    {
+      "timestamp": "20:03:12",
+      "voltage": 3.212,
+      "current": 0.12748
+    },
+    {
+      "timestamp": "20:03:13",
+      "voltage": 3.135,
+      "current": 0.1214
+    },
+    {
+      "timestamp": "20:03:14",
+      "voltage": 3.053,
+      "current": 0.11912
+    },
+    {
+      "timestamp": "20:03:15",
+      "voltage": 2.985,
+      "current": 0.1224
+    },
+    {
+      "timestamp": "20:03:16",
+      "voltage": 2.926,
+      "current": 0.11204
+    },
+    {
+      "timestamp": "20:03:17",
+      "voltage": 2.87,
+      "current": 0.1188
+    },
+    {
+      "timestamp": "20:03:18",
+      "voltage": 2.783,
+      "current": 0.11032
+    },
+    {
+      "timestamp": "20:03:19",
+      "voltage": 2.719001,
+      "current": 0.10876
+    },
+    {
+      "timestamp": "20:03:20",
+      "voltage": 2.635001,
+      "current": 0.1074
+    },
+    {
+      "timestamp": "20:03:21",
+      "voltage": 2.553001,
+      "current": 0.10512
+    },
+    {
+      "timestamp": "20:03:22",
+      "voltage": 2.476001,
+      "current": 0.10104
+    },
+    {
+      "timestamp": "20:03:23",
+      "voltage": 2.396001,
+      "current": 0.09684
+    },
+    {
+      "timestamp": "20:03:24",
+      "voltage": 2.345001,
+      "current": 0.0918
+    },
+    {
+      "timestamp": "20:03:25",
+      "voltage": 2.289001,
+      "current": 0.08756
+    },
+    {
+      "timestamp": "20:03:26",
+      "voltage": 2.213001,
+      "current": 0.08452
+    },
+    {
+      "timestamp": "20:03:27",
+      "voltage": 2.124001,
+      "current": 0.08696
+    },
+    {
+      "timestamp": "20:03:28",
+      "voltage": 2.052001,
+      "current": 0.07908
+    },
+    {
+      "timestamp": "20:03:29",
+      "voltage": 1.992001,
+      "current": 0.07768
+    },
+    {
+      "timestamp": "20:03:30",
+      "voltage": 1.931001,
+      "current": 0.07324
+    },
+    {
+      "timestamp": "20:03:31",
+      "voltage": 1.876001,
+      "current": 0.07004
+    },
+    {
+      "timestamp": "20:03:32",
+      "voltage": 1.789001,
+      "current": 0.07556
+    },
+    {
+      "timestamp": "20:03:33",
+      "voltage": 1.722001,
+      "current": 0.07188
+    },
+    {
+      "timestamp": "20:03:34",
+      "voltage": 1.652001,
+      "current": 0.06708
+    },
+    {
+      "timestamp": "20:03:35",
+      "voltage": 1.574001,
+      "current": 0.05996
+    },
+    {
+      "timestamp": "20:03:36",
+      "voltage": 1.507001,
+      "current": 0.05728
+    },
+    {
+      "timestamp": "20:03:37",
+      "voltage": 1.437001,
+      "current": 0.05448
+    },
+    {
+      "timestamp": "20:03:38",
+      "voltage": 1.375,
+      "current": 0.056
+    },
+    {
+      "timestamp": "20:03:39",
+      "voltage": 1.288,
+      "current": 0.05252
+    },
+    {
+      "timestamp": "20:03:40",
+      "voltage": 1.224,
+      "current": 0.04996
+    },
+    {
+      "timestamp": "20:03:41",
+      "voltage": 1.173,
+      "current": 0.05092
+    },
+    {
+      "timestamp": "20:03:42",
+      "voltage": 1.105,
+      "current": 0.0452
+    },
+    {
+      "timestamp": "20:03:43",
+      "voltage": 1.049,
+      "current": 0.03896
+    },
+    {
+      "timestamp": "20:03:44",
+      "voltage": 0.985,
+      "current": 0.0444
+    },
+    {
+      "timestamp": "20:03:45",
+      "voltage": 0.911,
+      "current": 0.04144
+    },
+    {
+      "timestamp": "20:03:46",
+      "voltage": 0.833,
+      "current": 0.02932
+    },
+    {
+      "timestamp": "20:03:47",
+      "voltage": 0.772,
+      "current": 0.03488
+    },
+    {
+      "timestamp": "20:03:48",
+      "voltage": 0.7,
+      "current": 0.028
+    },
+    {
+      "timestamp": "20:03:49",
+      "voltage": 0.636,
+      "current": 0.02844
+    },
+    {
+      "timestamp": "20:03:50",
+      "voltage": 0.552,
+      "current": 0.01808
+    },
+    {
+      "timestamp": "20:03:51",
+      "voltage": 0.49,
+      "current": 0.0146
+    },
+    {
+      "timestamp": "20:03:52",
+      "voltage": 0.4,
+      "current": 0.017
+    },
+    {
+      "timestamp": "20:03:53",
+      "voltage": 0.321,
+      "current": 0.01384
+    },
+    {
+      "timestamp": "20:03:54",
+      "voltage": 0.262,
+      "current": 0.00848
+    },
+    {
+      "timestamp": "20:03:55",
+      "voltage": 0.212,
+      "current": 0.01348
+    },
+    {
+      "timestamp": "20:03:56",
+      "voltage": 0.153,
+      "current": 0.01112
+    },
+    {
+      "timestamp": "20:03:57",
+      "voltage": 0.074,
+      "current": 0.00096
+    },
+    {
+      "timestamp": "20:03:58",
+      "voltage": 0.023,
+      "current": 0.00592
+    },
+    {
+      "timestamp": "20:03:59",
+      "voltage": 0,
+      "current": 0
+    },
+    {
+      "timestamp": "20:04:00",
+      "voltage": 0.066,
+      "current": 0.00164
+    },
+    {
+      "timestamp": "20:04:01",
+      "voltage": 0.137,
+      "current": 0.01048
+    },
+    {
+      "timestamp": "20:04:02",
+      "voltage": 0.194,
+      "current": 0.00976
+    },
+    {
+      "timestamp": "20:04:03",
+      "voltage": 0.263,
+      "current": 0.01252
+    },
+    {
+      "timestamp": "20:04:04",
+      "voltage": 0.338,
+      "current": 0.00852
+    },
+    {
+      "timestamp": "20:04:05",
+      "voltage": 0.4,
+      "current": 0.018
+    },
+    {
+      "timestamp": "20:04:06",
+      "voltage": 0.474,
+      "current": 0.01796
+    },
+    {
+      "timestamp": "20:04:07",
+      "voltage": 0.547,
+      "current": 0.02388
+    },
+    {
+      "timestamp": "20:04:08",
+      "voltage": 0.627,
+      "current": 0.02308
+    },
+    {
+      "timestamp": "20:04:09",
+      "voltage": 0.685,
+      "current": 0.0314
+    },
+    {
+      "timestamp": "20:04:10",
+      "voltage": 0.751,
+      "current": 0.02604
+    },
+    {
+      "timestamp": "20:04:11",
+      "voltage": 0.81,
+      "current": 0.0304
+    },
+    {
+      "timestamp": "20:04:12",
+      "voltage": 0.891,
+      "current": 0.03464
+    },
+    {
+      "timestamp": "20:04:13",
+      "voltage": 0.944,
+      "current": 0.04276
+    },
+    {
+      "timestamp": "20:04:15",
+      "voltage": 0.998,
+      "current": 0.03592
+    },
+    {
+      "timestamp": "20:04:16",
+      "voltage": 1.048,
+      "current": 0.04592
+    },
+    {
+      "timestamp": "20:04:17",
+      "voltage": 1.128,
+      "current": 0.04512
+    },
+    {
+      "timestamp": "20:04:18",
+      "voltage": 1.192,
+      "current": 0.04968
+    },
+    {
+      "timestamp": "20:04:19",
+      "voltage": 1.271,
+      "current": 0.04784
+    },
+    {
+      "timestamp": "20:04:20",
+      "voltage": 1.351,
+      "current": 0.04904
+    },
+    {
+      "timestamp": "20:04:21",
+      "voltage": 1.405,
+      "current": 0.0532
+    },
+    {
+      "timestamp": "20:04:22",
+      "voltage": 1.463,
+      "current": 0.05652
+    },
+    {
+      "timestamp": "20:04:23",
+      "voltage": 1.537,
+      "current": 0.06648
+    },
+    {
+      "timestamp": "20:04:24",
+      "voltage": 1.613,
+      "current": 0.06252
+    },
+    {
+      "timestamp": "20:04:25",
+      "voltage": 1.693,
+      "current": 0.06772
+    },
+    {
+      "timestamp": "20:04:26",
+      "voltage": 1.766,
+      "current": 0.06664
+    },
+    {
+      "timestamp": "20:04:27",
+      "voltage": 1.842,
+      "current": 0.07368
+    },
+    {
+      "timestamp": "20:04:28",
+      "voltage": 1.926001,
+      "current": 0.07704
+    },
+    {
+      "timestamp": "20:04:29",
+      "voltage": 1.999001,
+      "current": 0.07996
+    }
+  ]
+}

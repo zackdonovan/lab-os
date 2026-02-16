@@ -3,6 +3,7 @@ pyvisa-sim
 paho-mqtt
 fastapi
 uvicorn
+python-multipart
 pyyaml
 numpy
 pandas
@@ -10,3 +11,5 @@ scikit-learn
 openai
 langchain
 tiktoken
+psutil
+requests

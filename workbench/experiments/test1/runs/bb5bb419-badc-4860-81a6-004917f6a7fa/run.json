@@ -1,0 +1,23 @@
+{
+  "run_id": "bb5bb419-badc-4860-81a6-004917f6a7fa",
+  "timestamp": 1765577242.1209,
+  "experiment_type": "test1",
+  "raw_data_paths": [],
+  "derived_data_paths": [],
+  "params": {
+    "voltage": 5,
+    "current": 3,
+    "device": "scope1",
+    "captured_at": "2025-12-12T22:07:22.117Z"
+  },
+  "notes": "testing voltage",
+  "tags": [
+    "from_dashboard",
+    "scope1"
+  ],
+  "schema_version": "1.0",
+  "analysis_version": null,
+  "parent_run_id": null,
+  "comparison_group_id": null,
+  "results": {}
+}

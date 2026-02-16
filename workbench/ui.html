@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>Experiments - Lab-OS</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+        * { box-sizing: border-box; }
+        body { 
+            background: #0a0a0a; 
+            color: #e0e0e0; 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; 
+            margin: 0; 
+            padding: 20px; 
+            line-height: 1.6;
+        }
+        .container { max-width: 1400px; margin: 0 auto; }
+        h1 { color: #ffffff; margin-bottom: 10px; font-size: 32px; font-weight: 600; }
+        h2 { color: #ffffff; margin: 30px 0 15px 0; font-size: 24px; font-weight: 600; }
+        h3 { color: #ffffff; margin: 20px 0 10px 0; font-size: 18px; font-weight: 600; }
+        
+        .header { 
+            display: flex; 
+            justify-content: space-between; 
+            align-items: center; 
+            margin-bottom: 20px; 
+            padding-bottom: 20px;
+            border-bottom: 1px solid #333;
+        }
+        
+        .nav { 
+            margin-bottom: 20px; 
+            text-align: center; 
+            padding-bottom: 20px;
+            border-bottom: 1px solid #333;
+        }
+        .nav a { 
+            color: #999999; 
+            text-decoration: none; 
+            padding: 8px 16px; 
+            margin: 0 8px; 
+            font-size: 14px;
+        }
+        .nav a:hover { color: #ffffff; }
+        
+        .button { 
+            background: #ffffff; 
+            color: #000000; 
+            border: 1px solid #ffffff; 
+            border-radius: 6px; 
+            padding: 10px 20px; 
+            cursor: pointer; 
+            font-size: 14px;
+            font-family: inherit;
+            text-decoration: none;
+            display: inline-block;
+        }
+        .button:hover { background: #cccccc; border-color: #cccccc; }
+        .button.secondary {
+            background: transparent;
+            color: #ffffff;
+            border-color: #666;
+        }
+        .button.secondary:hover {
+            background: #222;
+            border-color: #888;
+        }
+        
+        .filter-bar {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        
+        .filter-select {
+            background: #111;
+            color: #fff;
+            border: 1px solid #333;
+            border-radius: 6px;
+            padding: 8px 12px;
+            font-size: 14px;
+            font-family: inherit;
+        }
+        
+        .runs-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(350px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+        
+        .run-card {
+            background: #111111; 
+            border: 1px solid #333333; 
+            border-radius: 8px; 
+            padding: 20px;
+            cursor: pointer;
+            transition: border-color 0.2s;
+        }
+        .run-card:hover {
+            border-color: #666;
+        }
+        
+        .run-card h3 {
+            margin: 0 0 10px 0;
+            color: #fff;
+            font-size: 18px;
+        }
+        
+        .run-meta {
+            color: #999;
+            font-size: 13px;
+            margin: 8px 0;
+        }
+        
+        .run-tags {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+            margin-top: 12px;
+        }
+        
+        .tag {
+            background: #222;
+            color: #ccc;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+        }
+        
+        .run-detail {
+            background: #111;
+            border: 1px solid #333;
+            border-radius: 8px;
+            padding: 30px;
+            margin-top: 20px;
+        }
+        
+        .detail-section {
+            margin-bottom: 30px;
+        }
+        
+        .detail-section h3 {
+            border-bottom: 1px solid #333;
+            padding-bottom: 10px;
+            margin-bottom: 15px;
+        }
+        
+        .params-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 15px;
+        }
+        
+        .param-item {
+            background: #0a0a0a;
+            padding: 12px;
+            border-radius: 6px;
+            border: 1px solid #222;
+        }
+        
+        .param-label {
+            color: #999;
+            font-size: 12px;
+            margin-bottom: 4px;
+        }
+        
+        .param-value {
+            color: #fff;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        
+        .file-list {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
+        
+        .file-item {
+            background: #0a0a0a;
+            padding: 10px 15px;
+            margin: 8px 0;
+            border-radius: 6px;
+            border: 1px solid #222;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        
+        .file-link {
+            color: #4a9eff;
+            text-decoration: none;
+        }
+        .file-link:hover {
+            text-decoration: underline;
+        }
+        
+        .notes {
+            background: #0a0a0a;
+            padding: 15px;
+            border-radius: 6px;
+            border: 1px solid #222;
+            white-space: pre-wrap;
+            color: #ccc;
+        }
+        
+        .loading {
+            text-align: center;
+            padding: 40px;
+            color: #666;
+        }
+        
+        .empty {
+            text-align: center;
+            padding: 60px;
+            color: #666;
+        }
+        
+        .hidden {
+            display: none !important;
+        }
+        
+        #experiment-types-modal:not(.hidden),
+        #create-project-modal:not(.hidden),
+        #add-trial-modal:not(.hidden) {
+            display: flex;
+        }
+        
+        .actions {
+            display: flex;
+            gap: 10px;
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div>
+                <h1>Experiments</h1>
+                <p style="color: #666; margin: 5px 0 0 0;">Experiment Run Tracking</p>
+            </div>
+            <div style="display: flex; gap: 10px;">
+                <button class="button" id="view-toggle" onclick="toggleView()">View Projects</button>
+                <button class="button secondary" onclick="showExperimentTypes()">Manage Experiment Types</button>
+            </div>
+        </div>
+        
+        <div class="nav">
+            <a href="/">Dashboard</a>
+            <a href="/ai">AI Assistant</a>
+            <a href="/devices">Devices</a>
+            <a href="/workbench" style="color: #ffffff; font-weight: 600;">Experiments</a>
+        </div>
+        
+        <div id="runs-view">
+            <div class="filter-bar">
+                <label style="color: #999;">Experiment Type:</label>
+                <select id="experiment-filter" class="filter-select">
+                    <option value="">All Types</option>
+                </select>
+                <button class="button" onclick="refreshRuns()">Refresh</button>
+            </div>
+            
+            <div id="runs-container">
+                <div class="loading">Loading runs...</div>
+            </div>
+            
+            <div id="run-detail" class="hidden"></div>
+        </div>
+        
+        <div id="projects-view" class="hidden">
+            <div class="filter-bar">
+                <button class="button" onclick="showCreateProjectModal()">Create Project</button>
+                <button class="button secondary" onclick="refreshProjects()">Refresh</button>
+            </div>
+            
+            <div id="projects-container">
+                <div class="loading">Loading projects...</div>
+            </div>
+            
+            <div id="project-detail" class="hidden"></div>
+        </div>
+        
+        <!-- Add Trial to Project Modal -->
+        <div id="add-trial-modal" class="hidden" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); z-index: 1000; align-items: center; justify-content: center;" onclick="if(event.target === this) hideAddTrialModal()">
+            <div style="background: #111; border: 1px solid #333; border-radius: 8px; padding: 30px; max-width: 700px; width: 90%; max-height: 90vh; overflow-y: auto;" onclick="event.stopPropagation()">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <h2 style="margin: 0;">Add Trial to Project</h2>
+                    <button class="button secondary" onclick="hideAddTrialModal()">Close</button>
+                </div>
+                <div id="add-trial-runs-list" style="max-height: 500px; overflow-y: auto;">
+                    <div class="loading">Loading runs...</div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Create Project Modal -->
+        <div id="create-project-modal" class="hidden" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); z-index: 1000; align-items: center; justify-content: center;" onclick="if(event.target === this) hideCreateProjectModal()">
+            <div style="background: #111; border: 1px solid #333; border-radius: 8px; padding: 30px; max-width: 600px; width: 90%;" onclick="event.stopPropagation()">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <h2 style="margin: 0;">Create New Project</h2>
+                    <button class="button secondary" onclick="hideCreateProjectModal()">Close</button>
+                </div>
+                <div style="display: grid; gap: 15px;">
+                    <div>
+                        <label style="display: block; margin-bottom: 5px; color: #fff;">Project Name:</label>
+                        <input type="text" id="new-project-name" placeholder="e.g., Battery Life Study, Temperature Sweep" 
+                               style="width: 100%; padding: 10px; background: #0a0a0a; border: 1px solid #333; border-radius: 6px; color: #fff;">
+                    </div>
+                    <div>
+                        <label style="display: block; margin-bottom: 5px; color: #fff;">Description:</label>
+                        <textarea id="new-project-description" placeholder="Describe what this project is testing..." 
+                                  rows="4" style="width: 100%; padding: 10px; background: #0a0a0a; border: 1px solid #333; border-radius: 6px; color: #fff; font-family: inherit;"></textarea>
+                    </div>
+                    <div>
+                        <label style="display: block; margin-bottom: 5px; color: #fff;">Tags (comma-separated):</label>
+                        <input type="text" id="new-project-tags" placeholder="e.g., battery, life-test, demo" 
+                               style="width: 100%; padding: 10px; background: #0a0a0a; border: 1px solid #333; border-radius: 6px; color: #fff;">
+                    </div>
+                    <button class="button" onclick="createProject()">Create Project</button>
+                </div>
+            </div>
+        </div>
+        
+        <div id="experiment-types-modal" class="hidden" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); z-index: 1000; align-items: center; justify-content: center;" onclick="if(event.target === this) hideExperimentTypes()">
+            <div style="background: #111; border: 1px solid #333; border-radius: 8px; padding: 30px; max-width: 800px; max-height: 90vh; overflow-y: auto; width: 90%;" onclick="event.stopPropagation()">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                    <h2 style="margin: 0;">Experiment Types</h2>
+                    <button class="button secondary" onclick="hideExperimentTypes()">Close</button>
+                </div>
+                <div id="experiment-types-list"></div>
+                <div style="margin-top: 20px; padding-top: 20px; border-top: 1px solid #333;">
+                    <h3>Create New Experiment Type</h3>
+                    <div style="display: grid; gap: 15px; margin-top: 15px;">
+                        <div>
+                            <label style="display: block; margin-bottom: 5px; color: #fff;">Name (ID):</label>
+                            <input type="text" id="new-exp-name" placeholder="e.g., iv_curve, temperature_sweep" 
+                                   style="width: 100%; padding: 10px; background: #0a0a0a; border: 1px solid #333; border-radius: 6px; color: #fff;">
+                        </div>
+                        <div>
+                            <label style="display: block; margin-bottom: 5px; color: #fff;">Description:</label>
+                            <textarea id="new-exp-description" placeholder="Describe what this experiment type measures..." 
+                                      rows="3" style="width: 100%; padding: 10px; background: #0a0a0a; border: 1px solid #333; border-radius: 6px; color: #fff; font-family: inherit;"></textarea>
+                        </div>
+                        <div>
+                            <label style="display: block; margin-bottom: 5px; color: #fff;">Default Parameters (JSON):</label>
+                            <textarea id="new-exp-params" placeholder='{"voltage": 5.0, "current_limit": 0.1}' 
+                                      rows="3" style="width: 100%; padding: 10px; background: #0a0a0a; border: 1px solid #333; border-radius: 6px; color: #fff; font-family: monospace; font-size: 12px;"></textarea>
+                        </div>
+                        <div>
+                            <label style="display: block; margin-bottom: 5px; color: #fff;">Notes:</label>
+                            <textarea id="new-exp-notes" placeholder="Additional notes about this experiment type..." 
+                                      rows="2" style="width: 100%; padding: 10px; background: #0a0a0a; border: 1px solid #333; border-radius: 6px; color: #fff; font-family: inherit;"></textarea>
+                        </div>
+                        <button class="button" onclick="createExperimentType()">Create Experiment Type</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+    </div>
+    
+    <script>
+        let currentRuns = [];
+        let currentExperimentType = '';
+        let currentView = 'runs'; // 'runs' or 'projects'
+        let currentProjects = [];
+        
+        async function loadExperimentTypes() {
+            try {
+                const res = await fetch('/workbench/experiment-types');
+                const data = await res.json();
+                const select = document.getElementById('experiment-filter');
+                
+                // Clear existing options except "All Types"
+                select.innerHTML = '<option value="">All Types</option>';
+                
+                // Use names array if available, otherwise use experiment_types
+                const types = data.names || data.experiment_types || [];
+                types.forEach(type => {
+                    const option = document.createElement('option');
+                    option.value = typeof type === 'string' ? type : type.name;
+                    option.textContent = typeof type === 'string' ? type : (type.name + (type.description ? ` - ${type.description}` : ''));
+                    select.appendChild(option);
+                });
+                
+                select.addEventListener('change', (e) => {
+                    currentExperimentType = e.target.value;
+                    refreshRuns();
+                });
+            } catch (e) {
+                console.error('Error loading experiment types:', e);
+            }
+        }
+        
+        async function showExperimentTypes() {
+            const modal = document.getElementById('experiment-types-modal');
+            modal.classList.remove('hidden');
+            
+            try {
+                const res = await fetch('/workbench/experiment-types');
+                const data = await res.json();
+                const listEl = document.getElementById('experiment-types-list');
+                
+                if (data.experiment_types.length === 0) {
+                    listEl.innerHTML = '<p style="color: #666;">No experiment types defined yet. Create one below!</p>';
+                    return;
+                }
+                
+                listEl.innerHTML = data.experiment_types.map(exp => `
+                    <div style="background: #0a0a0a; border: 1px solid #333; border-radius: 6px; padding: 15px; margin-bottom: 15px;">
+                        <div style="display: flex; justify-content: space-between; align-items: start;">
+                            <div style="flex: 1;">
+                                <h3 style="margin: 0 0 10px 0; color: #fff;">${exp.name}</h3>
+                                ${exp.description ? `<p style="color: #999; margin: 0 0 10px 0;">${exp.description}</p>` : ''}
+                                ${exp.notes ? `<p style="color: #666; font-size: 13px; margin: 5px 0;">${exp.notes}</p>` : ''}
+                                ${Object.keys(exp.default_params || {}).length > 0 ? `
+                                    <div style="margin-top: 10px;">
+                                        <strong style="color: #999; font-size: 12px;">Default Params:</strong>
+                                        <pre style="background: #000; padding: 8px; border-radius: 4px; margin: 5px 0; font-size: 11px; color: #aaa; overflow-x: auto;">${JSON.stringify(exp.default_params, null, 2)}</pre>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        </div>
+                    </div>
+                `).join('');
+            } catch (e) {
+                document.getElementById('experiment-types-list').innerHTML = 
+                    `<p style="color: #ef4444;">Error loading experiment types: ${e.message}</p>`;
+            }
+        }
+        
+        function hideExperimentTypes() {
+            const modal = document.getElementById('experiment-types-modal');
+            modal.classList.add('hidden');
+            modal.style.display = 'none';
+        }
+        
+        // Close modal on ESC key
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') {
+                const modal = document.getElementById('experiment-types-modal');
+                if (!modal.classList.contains('hidden')) {
+                    hideExperimentTypes();
+                }
+            }
+        });
+        
+        async function createExperimentType() {
+            const name = document.getElementById('new-exp-name').value.trim();
+            const description = document.getElementById('new-exp-description').value.trim();
+            const paramsText = document.getElementById('new-exp-params').value.trim();
+            const notes = document.getElementById('new-exp-notes').value.trim();
+            
+            if (!name) {
+                alert('Please enter an experiment type name');
+                return;
+            }
+            
+            let defaultParams = {};
+            if (paramsText) {
+                try {
+                    defaultParams = JSON.parse(paramsText);
+                } catch (e) {
+                    alert('Invalid JSON in default parameters: ' + e.message);
+                    return;
+                }
+            }
+            
+            try {
+                const res = await fetch('/workbench/experiment-types', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        name: name,
+                        description: description,
+                        default_params: defaultParams,
+                        notes: notes,
+                    })
+                });
+                
+                if (!res.ok) {
+                    const error = await res.text();
+                    throw new Error(error);
+                }
+                
+                // Clear form
+                document.getElementById('new-exp-name').value = '';
+                document.getElementById('new-exp-description').value = '';
+                document.getElementById('new-exp-params').value = '';
+                document.getElementById('new-exp-notes').value = '';
+                
+                // Refresh list
+                showExperimentTypes();
+                loadExperimentTypes();
+                
+                alert('Experiment type created successfully!');
+            } catch (e) {
+                alert('Error creating experiment type: ' + e.message);
+            }
+        }
+        
+        async function refreshRuns() {
+            const container = document.getElementById('runs-container');
+            container.innerHTML = '<div class="loading">Loading runs...</div>';
+            
+            try {
+                const url = currentExperimentType 
+                    ? `/workbench/runs?experiment_type=${encodeURIComponent(currentExperimentType)}`
+                    : '/workbench/runs';
+                
+                const res = await fetch(url);
+                const data = await res.json();
+                currentRuns = data.runs || [];
+                
+                if (currentRuns.length === 0) {
+                    container.innerHTML = '<div class="empty">No runs found. Create your first run via the API!</div>';
+                    return;
+                }
+                
+                displayRuns(currentRuns);
+            } catch (e) {
+                console.error('Error loading runs:', e);
+                container.innerHTML = '<div class="empty">Error loading runs. Check console for details.</div>';
+            }
+        }
+        
+        function displayRuns(runs) {
+            const container = document.getElementById('runs-container');
+            container.innerHTML = '<div class="runs-grid"></div>';
+            const grid = container.querySelector('.runs-grid');
+            
+            runs.forEach(run => {
+                const card = document.createElement('div');
+                card.className = 'run-card';
+                card.onclick = () => showRunDetail(run);
+                
+                const date = new Date(run.timestamp * 1000).toLocaleString();
+                
+                card.innerHTML = `
+                    <h3>${run.run_id.substring(0, 8)}...</h3>
+                    <div class="run-meta">
+                        <strong>Type:</strong> ${run.experiment_type}<br>
+                        <strong>Date:</strong> ${date}<br>
+                        <strong>Files:</strong> ${run.raw_data_paths.length} raw, ${run.derived_data_paths.length} derived
+                    </div>
+                    ${run.tags.length > 0 ? `
+                        <div class="run-tags">
+                            ${run.tags.map(tag => `<span class="tag">${tag}</span>`).join('')}
+                        </div>
+                    ` : ''}
+                `;
+                
+                grid.appendChild(card);
+            });
+        }
+        
+        async function showRunDetail(run) {
+            const detailEl = document.getElementById('run-detail');
+            detailEl.classList.remove('hidden');
+            
+            // Scroll to detail
+            detailEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            
+            const date = new Date(run.timestamp * 1000).toLocaleString();
+            
+            // Build params display
+            const paramsHtml = Object.entries(run.params).map(([key, value]) => `
+                <div class="param-item">
+                    <div class="param-label">${key}</div>
+                    <div class="param-value">${JSON.stringify(value)}</div>
+                </div>
+            `).join('');
+            
+            // Build file lists
+            const rawFilesHtml = run.raw_data_paths.map(path => {
+                const filename = path.split('/').pop();
+                return `
+                    <li class="file-item">
+                        <span>${filename}</span>
+                        <a href="/workbench/runs/${run.experiment_type}/${run.run_id}/files/raw/${filename}" 
+                           class="file-link" target="_blank">Download</a>
+                    </li>
+                `;
+            }).join('');
+            
+            const derivedFilesHtml = run.derived_data_paths.map(path => {
+                const filename = path.split('/').pop();
+                return `
+                    <li class="file-item">
+                        <span>${filename}</span>
+                        <a href="/workbench/runs/${run.experiment_type}/${run.run_id}/files/derived/${filename}" 
+                           class="file-link" target="_blank">Download</a>
+                    </li>
+                `;
+            }).join('');
+            
+            detailEl.innerHTML = `
+                <div class="run-detail">
+                    <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 20px;">
+                        <div>
+                            <h2>Run: ${run.run_id}</h2>
+                            <div class="run-meta">
+                                <strong>Experiment Type:</strong> ${run.experiment_type}<br>
+                                <strong>Timestamp:</strong> ${date}<br>
+                                ${run.parent_run_id ? `<strong>Parent Run:</strong> ${run.parent_run_id}<br>` : ''}
+                                ${run.project_id ? `<strong>Project:</strong> <span id="run-project-name-${run.run_id}">Loading...</span><br>` : ''}
+                            </div>
+                        </div>
+                        <div class="actions">
+                            <button class="button" onclick="analyzeRun('${run.experiment_type}', '${run.run_id}')">
+                                 Analyze with AI
+                            </button>
+                            <button class="button secondary" onclick="exportContext('${run.experiment_type}', '${run.run_id}')">
+                                Export Context Package
+                            </button>
+                            ${run.project_id ? `
+                                <button class="button secondary" onclick="removeRunFromProject('${run.experiment_type}', '${run.run_id}')">
+                                    Remove from Project
+                                </button>
+                            ` : `
+                                <button class="button secondary" onclick="showAssignProjectModal('${run.experiment_type}', '${run.run_id}')">
+                                    Assign to Project
+                                </button>
+                            `}
+                            <button class="button secondary" onclick="hideDetail()">Close</button>
+                        </div>
+                    </div>
+                    
+                    ${run.tags.length > 0 ? `
+                        <div class="detail-section">
+                            <h3>Tags</h3>
+                            <div class="run-tags">
+                                ${run.tags.map(tag => `<span class="tag">${tag}</span>`).join('')}
+                            </div>
+                        </div>
+                    ` : ''}
+                    
+                    <div class="detail-section">
+                        <h3>Parameters</h3>
+                        <div class="params-grid">
+                            ${paramsHtml || '<div style="color: #666;">No parameters</div>'}
+                        </div>
+                    </div>
+                    
+                    <div class="detail-section">
+                        <h3>Raw Data Files</h3>
+                        <ul class="file-list">
+                            ${rawFilesHtml || '<li style="color: #666;">No raw files</li>'}
+                        </ul>
+                    </div>
+                    
+                    ${run.derived_data_paths.length > 0 ? `
+                        <div class="detail-section">
+                            <h3>Derived Data Files</h3>
+                            <ul class="file-list">
+                                ${derivedFilesHtml}
+                            </ul>
+                        </div>
+                    ` : ''}
+                    
+                    ${run.results && Object.keys(run.results).length > 0 ? `
+                        <div class="detail-section">
+                            <h3>Results</h3>
+                            <pre style="background: #0a0a0a; padding: 15px; border-radius: 6px; border: 1px solid #222; overflow: auto;">${JSON.stringify(run.results, null, 2)}</pre>
+                        </div>
+                    ` : ''}
+                    
+                    ${run.notes ? `
+                        <div class="detail-section">
+                            <h3>Notes</h3>
+                            <div class="notes">${run.notes}</div>
+                        </div>
+                    ` : ''}
+                </div>
+            `;
+            
+            // Load project name if run belongs to a project
+            if (run.project_id) {
+                loadRunProjectName(run.run_id, run.project_id);
+            }
+        }
+        
+        function hideDetail() {
+            document.getElementById('run-detail').classList.add('hidden');
+        }
+        
+        async function exportContext(experimentType, runId) {
+            try {
+                const url = `/workbench/runs/${experimentType}/${runId}/context/download`;
+                window.open(url, '_blank');
+            } catch (e) {
+                alert('Error exporting context package: ' + e.message);
+            }
+        }
+        
+        async function analyzeRun(experimentType, runId) {
+            const detailEl = document.getElementById('run-detail');
+            const runDetail = detailEl.querySelector('.run-detail');
+            
+            // Check if analysis section already exists
+            let analysisSection = runDetail.querySelector('.ai-analysis-section');
+            if (!analysisSection) {
+                // Create analysis section
+                analysisSection = document.createElement('div');
+                analysisSection.className = 'detail-section ai-analysis-section';
+                analysisSection.innerHTML = `
+                    <h3> AI Analysis</h3>
+                    <div id="ai-analysis-content" style="background: #0a0a0a; padding: 15px; border-radius: 6px; border: 1px solid #222;">
+                        <div style="color: #999;">Analyzing...</div>
+                    </div>
+                    <div style="margin-top: 15px;">
+                        <input type="text" id="ai-question-input" placeholder="Ask a specific question about this run..." 
+                               style="width: 100%; padding: 10px; background: #111; border: 1px solid #333; border-radius: 6px; color: #fff; margin-bottom: 10px;">
+                        <button class="button secondary" onclick="askQuestion('${experimentType}', '${runId}')" style="width: 100%;">
+                            Ask Question
+                        </button>
+                    </div>
+                `;
+                // Insert after notes or at the end
+                const notesSection = runDetail.querySelector('.detail-section:last-of-type');
+                if (notesSection) {
+                    notesSection.after(analysisSection);
+                } else {
+                    runDetail.appendChild(analysisSection);
+                }
+            }
+            
+            const contentEl = document.getElementById('ai-analysis-content');
+            contentEl.innerHTML = '<div style="color: #999;">Analyzing run...</div>';
+            
+            try {
+                const response = await fetch(`/workbench/runs/${experimentType}/${runId}/analyze`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`Analysis failed: ${response.status}`);
+                }
+                
+                const data = await response.json();
+                contentEl.innerHTML = `
+                    <div style="color: #fff; white-space: pre-wrap; line-height: 1.6;">${data.analysis}</div>
+                `;
+            } catch (e) {
+                contentEl.innerHTML = `
+                    <div style="color: #ef4444;">Error: ${e.message}</div>
+                `;
+            }
+        }
+        
+        async function askQuestion(experimentType, runId) {
+            const input = document.getElementById('ai-question-input');
+            const question = input.value.trim();
+            if (!question) {
+                alert('Please enter a question');
+                return;
+            }
+            
+            const contentEl = document.getElementById('ai-analysis-content');
+            contentEl.innerHTML = '<div style="color: #999;">Thinking...</div>';
+            
+            try {
+                const response = await fetch(`/workbench/runs/${experimentType}/${runId}/analyze`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ question: question })
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`Analysis failed: ${response.status}`);
+                }
+                
+                const data = await response.json();
+                contentEl.innerHTML = `
+                    <div style="color: #999; margin-bottom: 10px; font-size: 12px;">Q: ${question}</div>
+                    <div style="color: #fff; white-space: pre-wrap; line-height: 1.6;">${data.analysis}</div>
+                `;
+                input.value = '';
+            } catch (e) {
+                contentEl.innerHTML = `
+                    <div style="color: #ef4444;">Error: ${e.message}</div>
+                `;
+            }
+        }
+        
+        // View switching
+        function toggleView() {
+            currentView = currentView === 'runs' ? 'projects' : 'runs';
+            const runsView = document.getElementById('runs-view');
+            const projectsView = document.getElementById('projects-view');
+            const toggleBtn = document.getElementById('view-toggle');
+            
+            if (currentView === 'projects') {
+                runsView.classList.add('hidden');
+                projectsView.classList.remove('hidden');
+                toggleBtn.textContent = 'View Runs';
+                refreshProjects();
+            } else {
+                projectsView.classList.add('hidden');
+                runsView.classList.remove('hidden');
+                toggleBtn.textContent = 'View Projects';
+                refreshRuns();
+            }
+        }
+        
+        // Project management
+        async function refreshProjects() {
+            const container = document.getElementById('projects-container');
+            container.innerHTML = '<div class="loading">Loading projects...</div>';
+            
+            try {
+                const res = await fetch('/workbench/projects');
+                const data = await res.json();
+                currentProjects = data.projects || [];
+                
+                if (currentProjects.length === 0) {
+                    container.innerHTML = '<div class="empty">No projects found. Create your first project!</div>';
+                    return;
+                }
+                
+                displayProjects(currentProjects);
+            } catch (e) {
+                console.error('Error loading projects:', e);
+                container.innerHTML = '<div class="empty">Error loading projects. Check console for details.</div>';
+            }
+        }
+        
+        function displayProjects(projects) {
+            const container = document.getElementById('projects-container');
+            container.innerHTML = '<div class="runs-grid"></div>';
+            const grid = container.querySelector('.runs-grid');
+            
+            projects.forEach(project => {
+                const card = document.createElement('div');
+                card.className = 'run-card';
+                card.onclick = () => showProjectDetail(project.project_id);
+                
+                const date = new Date(project.timestamp * 1000).toLocaleString();
+                
+                card.innerHTML = `
+                    <h3>${project.name}</h3>
+                    <div class="run-meta">
+                        <strong>Created:</strong> ${date}<br>
+                        ${project.description ? `<strong>Description:</strong> ${project.description.substring(0, 100)}${project.description.length > 100 ? '...' : ''}<br>` : ''}
+                    </div>
+                    ${project.tags.length > 0 ? `
+                        <div class="run-tags">
+                            ${project.tags.map(tag => `<span class="tag">${tag}</span>`).join('')}
+                        </div>
+                    ` : ''}
+                `;
+                
+                grid.appendChild(card);
+            });
+        }
+        
+        async function showProjectDetail(projectId) {
+            const detailEl = document.getElementById('project-detail');
+            detailEl.classList.remove('hidden');
+            detailEl.innerHTML = '<div class="loading">Loading project...</div>';
+            detailEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            
+            try {
+                const res = await fetch(`/workbench/projects/${projectId}`);
+                const data = await res.json();
+                const project = data.project;
+                const runs = data.runs || [];
+                
+                const date = new Date(project.timestamp * 1000).toLocaleString();
+                
+                const runsHtml = runs.length > 0 ? runs.map((run, idx) => {
+                    const runDate = new Date(run.timestamp * 1000).toLocaleString();
+                    const runJson = JSON.stringify(run).replace(/"/g, '&quot;');
+                    return `
+                        <div style="background: #0a0a0a; border: 1px solid #222; border-radius: 6px; padding: 15px; margin-bottom: 10px; cursor: pointer;" onclick="showRunDetailFromProject('${runJson}')">
+                            <div style="display: flex; justify-content: space-between; align-items: start;">
+                                <div style="flex: 1;">
+                                    <strong style="color: #fff;">Trial ${idx + 1}</strong>
+                                    <div style="color: #999; font-size: 13px; margin-top: 5px;">
+                                        ${run.experiment_type} • ${runDate}
+                                    </div>
+                                    ${run.notes ? `<div style="color: #666; font-size: 12px; margin-top: 5px;">${run.notes.substring(0, 100)}${run.notes.length > 100 ? '...' : ''}</div>` : ''}
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }).join('') : '<div style="color: #666; text-align: center; padding: 20px;">No runs in this project yet</div>';
+                
+                detailEl.innerHTML = `
+                    <div class="run-detail">
+                        <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 20px;">
+                            <div>
+                                <h2>${project.name}</h2>
+                                <div class="run-meta">
+                                    <strong>Created:</strong> ${date}<br>
+                                    <strong>Trials:</strong> ${runs.length}
+                                </div>
+                            </div>
+                            <div class="actions">
+                                <button class="button" onclick="analyzeProject('${project.project_id}')">
+                                    Analyze All Trials with AI
+                                </button>
+                                <button class="button secondary" onclick="hideProjectDetail()">Close</button>
+                            </div>
+                        </div>
+                        
+                        ${project.description ? `
+                            <div class="detail-section">
+                                <h3>Description</h3>
+                                <div class="notes">${project.description}</div>
+                            </div>
+                        ` : ''}
+                        
+                        ${project.tags.length > 0 ? `
+                            <div class="detail-section">
+                                <h3>Tags</h3>
+                                <div class="run-tags">
+                                    ${project.tags.map(tag => `<span class="tag">${tag}</span>`).join('')}
+                                </div>
+                            </div>
+                        ` : ''}
+                        
+                        <div class="detail-section">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                                <h3 style="margin: 0;">Trials (${runs.length})</h3>
+                                <button class="button secondary" onclick="showAddTrialModal('${project.project_id}')">
+                                    Add Trial to Project
+                                </button>
+                            </div>
+                            <div>
+                                ${runsHtml}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            } catch (e) {
+                detailEl.innerHTML = `<div class="empty">Error loading project: ${e.message}</div>`;
+            }
+        }
+        
+        function hideProjectDetail() {
+            document.getElementById('project-detail').classList.add('hidden');
+        }
+        
+        async function showAddTrialModal(projectId) {
+            const modal = document.getElementById('add-trial-modal');
+            modal.classList.remove('hidden');
+            modal.setAttribute('data-project-id', projectId);
+            
+            const listEl = document.getElementById('add-trial-runs-list');
+            listEl.innerHTML = '<div class="loading">Loading runs...</div>';
+            
+            try {
+                const res = await fetch('/workbench/runs');
+                const data = await res.json();
+                const allRuns = data.runs || [];
+                
+                // Filter out runs that already belong to this project
+                const projectRes = await fetch(`/workbench/projects/${projectId}`);
+                const projectData = await projectRes.json();
+                const projectRuns = projectData.runs || [];
+                const projectRunIds = new Set(projectRuns.map(r => r.run_id));
+                
+                const availableRuns = allRuns.filter(run => {
+                    const runProjectId = run.project_id || null;
+                    return !projectRunIds.has(run.run_id) && (!runProjectId || runProjectId !== projectId);
+                });
+                
+                if (availableRuns.length === 0) {
+                    listEl.innerHTML = '<div style="color: #666; text-align: center; padding: 20px;">No unassigned runs available. All runs are already in this project or assigned to other projects.</div>';
+                    return;
+                }
+                
+                listEl.innerHTML = availableRuns.map(run => {
+                    const date = new Date(run.timestamp * 1000).toLocaleString();
+                    return `
+                        <div style="background: #0a0a0a; border: 1px solid #222; border-radius: 6px; padding: 15px; margin-bottom: 10px; cursor: pointer;" onclick="assignRunToProject('${run.experiment_type}', '${run.run_id}', '${projectId}')">
+                            <div style="display: flex; justify-content: space-between; align-items: start;">
+                                <div style="flex: 1;">
+                                    <strong style="color: #fff;">${run.experiment_type}</strong>
+                                    <div style="color: #999; font-size: 13px; margin-top: 5px;">
+                                        ${date}
+                                    </div>
+                                    ${run.notes ? `<div style="color: #666; font-size: 12px; margin-top: 5px;">${run.notes.substring(0, 100)}${run.notes.length > 100 ? '...' : ''}</div>` : ''}
+                                </div>
+                                <button class="button secondary" style="margin-left: 10px;">Add</button>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch (e) {
+                listEl.innerHTML = `<div style="color: #ef4444;">Error loading runs: ${e.message}</div>`;
+            }
+        }
+        
+        function hideAddTrialModal() {
+            document.getElementById('add-trial-modal').classList.add('hidden');
+        }
+        
+        async function assignRunToProject(experimentType, runId, projectId) {
+            try {
+                const res = await fetch(`/workbench/runs/${experimentType}/${runId}/assign-project`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ project_id: projectId })
+                });
+                
+                if (!res.ok) {
+                    const error = await res.text();
+                    throw new Error(error);
+                }
+                
+                hideAddTrialModal();
+                showProjectDetail(projectId); // Refresh project view
+                alert('Trial added to project successfully!');
+            } catch (e) {
+                alert('Error assigning run to project: ' + e.message);
+            }
+        }
+        
+        function showRunDetailFromProject(runJson) {
+            // Switch to runs view and show the run detail
+            if (currentView !== 'runs') {
+                toggleView();
+                // Wait for view to switch, then show detail
+                setTimeout(() => {
+                    const run = JSON.parse(runJson.replace(/&quot;/g, '"'));
+                    showRunDetail(run);
+                }, 100);
+            } else {
+                const run = JSON.parse(runJson.replace(/&quot;/g, '"'));
+                showRunDetail(run);
+            }
+        }
+        
+        function showCreateProjectModal() {
+            document.getElementById('create-project-modal').classList.remove('hidden');
+        }
+        
+        function hideCreateProjectModal() {
+            document.getElementById('create-project-modal').classList.add('hidden');
+        }
+        
+        async function createProject() {
+            const name = document.getElementById('new-project-name').value.trim();
+            const description = document.getElementById('new-project-description').value.trim();
+            const tagsText = document.getElementById('new-project-tags').value.trim();
+            
+            if (!name) {
+                alert('Please enter a project name');
+                return;
+            }
+            
+            const tags = tagsText ? tagsText.split(',').map(t => t.trim()).filter(t => t) : [];
+            
+            try {
+                const res = await fetch('/workbench/projects', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        name: name,
+                        description: description,
+                        tags: tags,
+                    })
+                });
+                
+                if (!res.ok) {
+                    const error = await res.text();
+                    throw new Error(error);
+                }
+                
+                // Clear form
+                document.getElementById('new-project-name').value = '';
+                document.getElementById('new-project-description').value = '';
+                document.getElementById('new-project-tags').value = '';
+                
+                hideCreateProjectModal();
+                refreshProjects();
+                
+                alert('Project created successfully!');
+            } catch (e) {
+                alert('Error creating project: ' + e.message);
+            }
+        }
+        
+        async function analyzeProject(projectId) {
+            const detailEl = document.getElementById('project-detail');
+            const projectDetail = detailEl.querySelector('.run-detail');
+            
+            // Check if analysis section already exists
+            let analysisSection = projectDetail.querySelector('.ai-analysis-section');
+            if (!analysisSection) {
+                analysisSection = document.createElement('div');
+                analysisSection.className = 'detail-section ai-analysis-section';
+                analysisSection.innerHTML = `
+                    <h3>AI Analysis (All Trials)</h3>
+                    <div id="project-ai-analysis-content" style="background: #0a0a0a; padding: 15px; border-radius: 6px; border: 1px solid #222;">
+                        <div style="color: #999;">Analyzing all trials...</div>
+                    </div>
+                    <div style="margin-top: 15px;">
+                        <input type="text" id="project-ai-question-input" placeholder="Ask a specific question about all trials..." 
+                               style="width: 100%; padding: 10px; background: #111; border: 1px solid #333; border-radius: 6px; color: #fff; margin-bottom: 10px;">
+                        <button class="button secondary" onclick="askProjectQuestion('${projectId}')" style="width: 100%;">
+                            Ask Question
+                        </button>
+                    </div>
+                `;
+                const lastSection = projectDetail.querySelector('.detail-section:last-of-type');
+                if (lastSection) {
+                    lastSection.after(analysisSection);
+                } else {
+                    projectDetail.appendChild(analysisSection);
+                }
+            }
+            
+            const contentEl = document.getElementById('project-ai-analysis-content');
+            contentEl.innerHTML = '<div style="color: #999;">Analyzing all trials in project...</div>';
+            
+            try {
+                const response = await fetch(`/workbench/projects/${projectId}/analyze`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`Analysis failed: ${response.status}`);
+                }
+                
+                const data = await response.json();
+                contentEl.innerHTML = `
+                    <div style="color: #999; margin-bottom: 10px; font-size: 12px;">Analyzed ${data.trial_count} trial(s)</div>
+                    <div style="color: #fff; white-space: pre-wrap; line-height: 1.6;">${data.analysis}</div>
+                `;
+            } catch (e) {
+                contentEl.innerHTML = `
+                    <div style="color: #ef4444;">Error: ${e.message}</div>
+                `;
+            }
+        }
+        
+        async function loadRunProjectName(runId, projectId) {
+            try {
+                const res = await fetch(`/workbench/projects/${projectId}`);
+                const data = await res.json();
+                const projectNameEl = document.getElementById(`run-project-name-${runId}`);
+                if (projectNameEl) {
+                    projectNameEl.textContent = data.project.name;
+                    projectNameEl.style.color = '#4a9eff';
+                    projectNameEl.style.cursor = 'pointer';
+                    projectNameEl.onclick = () => {
+                        toggleView();
+                        setTimeout(() => showProjectDetail(projectId), 100);
+                    };
+                }
+            } catch (e) {
+                const projectNameEl = document.getElementById(`run-project-name-${runId}`);
+                if (projectNameEl) {
+                    projectNameEl.textContent = 'Unknown';
+                }
+            }
+        }
+        
+        async function showAssignProjectModal(experimentType, runId) {
+            try {
+                const res = await fetch('/workbench/projects');
+                const data = await res.json();
+                const projects = data.projects || [];
+                
+                if (projects.length === 0) {
+                    alert('No projects found. Create a project first!');
+                    return;
+                }
+                
+                const projectList = projects.map(p => `${p.project_id}:${p.name}`).join('|');
+                const selected = prompt(`Select a project:\n\n${projects.map((p, i) => `${i + 1}. ${p.name}`).join('\n')}\n\nEnter number:`, '1');
+                
+                if (!selected) return;
+                
+                const idx = parseInt(selected) - 1;
+                if (idx < 0 || idx >= projects.length) {
+                    alert('Invalid selection');
+                    return;
+                }
+                
+                const projectId = projects[idx].project_id;
+                await assignRunToProject(experimentType, runId, projectId);
+                
+                // Refresh run detail
+                const runRes = await fetch(`/workbench/runs/${experimentType}/${runId}`);
+                const runData = await runRes.json();
+                showRunDetail(runData);
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+        }
+        
+        async function removeRunFromProject(experimentType, runId) {
+            if (!confirm('Remove this trial from its project?')) return;
+            
+            try {
+                const res = await fetch(`/workbench/runs/${experimentType}/${runId}/assign-project`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ project_id: null })
+                });
+                
+                if (!res.ok) {
+                    const error = await res.text();
+                    throw new Error(error);
+                }
+                
+                // Refresh run detail
+                const runRes = await fetch(`/workbench/runs/${experimentType}/${runId}`);
+                const runData = await runRes.json();
+                showRunDetail(runData);
+                
+                alert('Trial removed from project');
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+        }
+        
+        async function askProjectQuestion(projectId) {
+            const input = document.getElementById('project-ai-question-input');
+            const question = input.value.trim();
+            if (!question) {
+                alert('Please enter a question');
+                return;
+            }
+            
+            const contentEl = document.getElementById('project-ai-analysis-content');
+            contentEl.innerHTML = '<div style="color: #999;">Thinking...</div>';
+            
+            try {
+                const response = await fetch(`/workbench/projects/${projectId}/analyze`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ question: question })
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`Analysis failed: ${response.status}`);
+                }
+                
+                const data = await response.json();
+                contentEl.innerHTML = `
+                    <div style="color: #999; margin-bottom: 10px; font-size: 12px;">Q: ${question}</div>
+                    <div style="color: #fff; white-space: pre-wrap; line-height: 1.6;">${data.analysis}</div>
+                `;
+                input.value = '';
+            } catch (e) {
+                contentEl.innerHTML = `
+                    <div style="color: #ef4444;">Error: ${e.message}</div>
+                `;
+            }
+        }
+        
+        // Initialize
+        loadExperimentTypes();
+        refreshRuns();
+    </script>
+</body>
+</html>
+

@@ -1,0 +1,23 @@
+{
+  "run_id": "59c6206c-2933-4fd3-a290-8c145ba137f2",
+  "timestamp": 1765578389.544916,
+  "experiment_type": "test1",
+  "raw_data_paths": [
+    "raw/tmpc1lp_pq0.json"
+  ],
+  "derived_data_paths": [],
+  "params": {
+    "device": "scope1",
+    "captured_at": "2025-12-12T22:26:29.538Z"
+  },
+  "notes": "testing functionality",
+  "tags": [
+    "from_dashboard",
+    "scope1"
+  ],
+  "schema_version": "1.0",
+  "analysis_version": null,
+  "parent_run_id": null,
+  "comparison_group_id": null,
+  "results": {}
+}

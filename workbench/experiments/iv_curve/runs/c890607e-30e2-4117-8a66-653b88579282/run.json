@@ -1,0 +1,24 @@
+{
+  "run_id": "c890607e-30e2-4117-8a66-653b88579282",
+  "timestamp": 1765569064.501914,
+  "experiment_type": "iv_curve",
+  "raw_data_paths": [
+    "raw/test_data.json"
+  ],
+  "derived_data_paths": [],
+  "params": {
+    "voltage": 5.0,
+    "current_limit": 0.1,
+    "sweep_rate": 0.5
+  },
+  "notes": "Test run for system verification",
+  "tags": [
+    "test",
+    "verification"
+  ],
+  "schema_version": "1.0",
+  "analysis_version": null,
+  "parent_run_id": null,
+  "comparison_group_id": null,
+  "results": {}
+}

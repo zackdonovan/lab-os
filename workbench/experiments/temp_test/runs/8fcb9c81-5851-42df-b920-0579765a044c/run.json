@@ -1,0 +1,23 @@
+{
+  "run_id": "8fcb9c81-5851-42df-b920-0579765a044c",
+  "timestamp": 1765577516.468703,
+  "experiment_type": "temp_test",
+  "raw_data_paths": [],
+  "derived_data_paths": [],
+  "params": {
+    "voltage": 5,
+    "temperature": 90,
+    "device": "scope1",
+    "captured_at": "2025-12-12T22:11:56.466Z"
+  },
+  "notes": "temperature",
+  "tags": [
+    "from_dashboard",
+    "scope1"
+  ],
+  "schema_version": "1.0",
+  "analysis_version": null,
+  "parent_run_id": null,
+  "comparison_group_id": null,
+  "results": {}
+}

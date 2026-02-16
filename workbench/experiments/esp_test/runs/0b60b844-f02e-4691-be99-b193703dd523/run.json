@@ -1,0 +1,24 @@
+{
+  "run_id": "0b60b844-f02e-4691-be99-b193703dd523",
+  "timestamp": 1766030669.880563,
+  "experiment_type": "esp_test",
+  "raw_data_paths": [
+    "raw/tmp3jeien5h.json"
+  ],
+  "derived_data_paths": [],
+  "params": {
+    "voltage": 5,
+    "device": "esp32_sensor",
+    "captured_at": "2025-12-18T04:04:29.873Z"
+  },
+  "notes": "",
+  "tags": [
+    "from_dashboard",
+    "esp32_sensor"
+  ],
+  "schema_version": "1.0",
+  "analysis_version": null,
+  "parent_run_id": null,
+  "comparison_group_id": null,
+  "results": {}
+}
