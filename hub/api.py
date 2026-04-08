@@ -10,6 +10,7 @@ from pathlib import Path
 from .discovery import visa_scan, quick_lan_sweep
 from .ai_dashboard import ai_dashboard
 from .lab_assistant import lab_assistant
+from .product_bridge import publish_connector_event
 import yaml
 
 logger = logging.getLogger(__name__)
@@ -239,6 +240,14 @@ def onboard(device: dict = Body(...)):
     with open(cfg_path, "w") as f:
         yaml.safe_dump(device, f, sort_keys=False)
     ok = _launch_sidecar(_abs(cfg_path))
+    publish_connector_event(
+        {
+            "connectorId": device["name"],
+            "status": "connected" if ok else "offline",
+            "driver": device.get("driver"),
+            "resource": device.get("resource"),
+        }
+    )
     return {"ok": ok, "config": _abs(cfg_path)}
 
 
@@ -249,6 +258,12 @@ def stop_device(body: dict = Body(...)):
     """
     name = body["name"]
     ok = _stop_sidecar(name)
+    publish_connector_event(
+        {
+            "connectorId": name,
+            "status": "offline" if ok else "attention",
+        }
+    )
     return {"ok": ok, "name": name}
 
 # ---------- Enhanced Main Page with AI ----------
@@ -1771,4 +1786,3 @@ async def devices_page():
 </body>
 </html>
 """)
-

@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from hub.lab_assistant import lab_assistant
+from hub.product_bridge import publish_run_event
 
 router = APIRouter(prefix="/workbench", tags=["workbench"])
 
@@ -78,6 +79,8 @@ async def create_run(
                 Path(temp_file).unlink()
             except:
                 pass
+
+        publish_run_event(run.to_dict(), event_type="run.created")
         
         return {"run_id": run.run_id, "run": run.to_dict()}
     
@@ -111,6 +114,7 @@ async def create_run_simple(
             parent_run_id=run_data.get("parent_run_id"),
             project_id=run_data.get("project_id"),
         )
+        publish_run_event(run.to_dict(), event_type="run.created")
         return {"run_id": run.run_id, "run": run.to_dict()}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -177,6 +181,7 @@ async def create_run_from_dashboard(
             tags=tags,
             project_id=run_data.get("project_id"),
         )
+        publish_run_event(run.to_dict(), event_type="run.created")
         return {"run_id": run.run_id, "run": run.to_dict()}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -225,6 +230,8 @@ async def update_run(
     success = run_manager.update_run(run)
     if not success:
         raise HTTPException(status_code=500, detail="Failed to update run")
+
+    publish_run_event(run.to_dict(), event_type="run.updated")
     
     return run.to_dict()
 
@@ -699,4 +706,3 @@ async def assign_run_to_project(
         raise HTTPException(status_code=500, detail="Failed to update run")
     
     return run.to_dict()
-
