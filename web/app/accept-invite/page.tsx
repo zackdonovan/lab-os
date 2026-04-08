@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { EmailAuthForm } from "@/components/auth/email-auth-form";
 import { InviteTokenRedeemer } from "@/components/auth/invite-token-redeemer";
+import { PasswordAuthForm } from "@/components/auth/password-auth-form";
 
 export default async function AcceptInvitePage(props: {
   searchParams: Promise<{ token?: string }>;
@@ -38,8 +39,10 @@ export default async function AcceptInvitePage(props: {
 
         <div className="auth-panel">
           <span className="eyebrow">Step 1</span>
-          <h2>Authenticate</h2>
+          <h2>Authenticate or create a test account</h2>
           <EmailAuthForm nextPath={nextPath} />
+          <div style={{ height: 18 }} />
+          <PasswordAuthForm nextPath={nextPath} />
           <InviteTokenRedeemer token={token} />
         </div>
       </section>

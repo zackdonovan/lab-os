@@ -10,7 +10,10 @@ const values = {
   internalIngestUrl: process.env.LABFRAME_INTERNAL_INGEST_URL ?? "",
   marketingContactEmail:
     process.env.LABFRAME_MARKETING_CONTACT_EMAIL ?? "founders@labframe.ai",
-  hubServiceUrl: process.env.HUB_SERVICE_URL ?? "http://127.0.0.1:8002"
+  hubServiceUrl: process.env.HUB_SERVICE_URL ?? "http://127.0.0.1:8002",
+  allowSelfServeWorkspace:
+    (process.env.LABFRAME_ALLOW_SELF_SERVE_WORKSPACE ?? "true").toLowerCase() !==
+    "false"
 };
 
 export const env = values;
