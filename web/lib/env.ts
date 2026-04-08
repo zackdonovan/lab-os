@@ -1,0 +1,30 @@
+const values = {
+  siteUrl: process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000",
+  supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
+  supabaseAnonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "",
+  supabaseServiceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? "",
+  openAiKey: process.env.OPENAI_API_KEY ?? "",
+  openAiModel: process.env.OPENAI_MODEL ?? "gpt-4.1-mini",
+  internalServiceSecret: process.env.LABFRAME_INTERNAL_SERVICE_SECRET ?? "",
+  defaultWorkspaceId: process.env.LABFRAME_DEFAULT_WORKSPACE_ID ?? "",
+  internalIngestUrl: process.env.LABFRAME_INTERNAL_INGEST_URL ?? "",
+  marketingContactEmail:
+    process.env.LABFRAME_MARKETING_CONTACT_EMAIL ?? "founders@labframe.ai",
+  hubServiceUrl: process.env.HUB_SERVICE_URL ?? "http://127.0.0.1:8002"
+};
+
+export const env = values;
+
+export function hasSupabaseConfig() {
+  return Boolean(values.supabaseUrl && values.supabaseAnonKey);
+}
+
+export function hasSupabaseAdminConfig() {
+  return Boolean(
+    values.supabaseUrl && values.supabaseServiceRoleKey && values.supabaseAnonKey
+  );
+}
+
+export function hasOpenAiConfig() {
+  return Boolean(values.openAiKey);
+}
