@@ -10,7 +10,7 @@ export default function WorkspaceNewPage() {
           <span className="lp-mark">LF</span>
           <strong>Labframe</strong>
         </Link>
-        <span className="setup-step">Step 1 of 3 — Workspace</span>
+        <span className="setup-step">Workspace setup</span>
       </nav>
 
       <div className="setup-body">

@@ -121,11 +121,31 @@ export type TemplateRecord = {
   recommendedSections: string[];
 };
 
+export type SectionType =
+  | "objective"
+  | "data-log"
+  | "analysis"
+  | "protocol"
+  | "corpus"
+  | "results"
+  | "notes"
+  | "timeline"
+  | "literature";
+
+export type DataEntry = {
+  id: string;
+  ts: string;
+  text: string;
+  tags?: string[];
+};
+
 export type ProjectSectionRecord = {
   id: string;
   title: string;
+  sectionType?: SectionType;
   summary: string;
   items: string[];
+  entries?: DataEntry[];
 };
 
 export type ProjectSessionRecord = {

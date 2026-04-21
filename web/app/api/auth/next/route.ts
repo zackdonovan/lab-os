@@ -27,6 +27,5 @@ export async function GET() {
 
   if (!workspace) return NextResponse.json({ redirect: "/workspace/new" });
 
-  const done = Boolean((workspace as { onboarding_complete?: boolean }).onboarding_complete);
-  return NextResponse.json({ redirect: done ? "/app" : "/onboarding" });
+  return NextResponse.json({ redirect: "/app" });
 }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { getAuthenticatedUser } from "@/lib/labframe/auth";
-import { createId, slugify } from "@/lib/labframe/helpers";
+import { slugify } from "@/lib/labframe/helpers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(request: Request) {
@@ -35,29 +35,30 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "You already belong to a workspace." }, { status: 409 });
   }
 
-  const workspaceId = createId("workspace");
   const slug = `${slugify(name)}-${user.id.slice(0, 8)}`;
 
-  const { error: wsError } = await admin.from("workspaces").insert({
-    id: workspaceId,
-    name,
-    slug,
-    domain: type === "personal" ? "Personal workspace" : "Lab workspace",
-    description: `${name} workspace on Labframe.`,
-    workspace_type: type,
-    onboarding_complete: false,
-    created_by: user.id
-  });
+  const { data: ws, error: wsError } = await admin
+    .from("workspaces")
+    .insert({
+      name,
+      slug,
+      domain: type === "personal" ? "Personal workspace" : "Lab workspace",
+      description: `${name} workspace on Labframe.`,
+      onboarding_complete: false,
+      created_by: user.id,
+    })
+    .select("id")
+    .single();
 
-  if (wsError) {
+  if (wsError || !ws) {
     return NextResponse.json({ error: "Failed to create workspace." }, { status: 500 });
   }
 
   await admin.from("workspace_members").insert({
-    workspace_id: workspaceId,
+    workspace_id: ws.id,
     user_id: user.id,
-    role: "owner"
+    role: "owner",
   });
 
-  return NextResponse.json({ workspaceId, name, slug });
+  return NextResponse.json({ workspaceId: ws.id, name, slug });
 }

@@ -1,6 +1,5 @@
 import Link from "next/link";
 
-import { EmailAuthForm } from "@/components/auth/email-auth-form";
 import { PasswordAuthForm } from "@/components/auth/password-auth-form";
 import { env } from "@/lib/env";
 
@@ -50,18 +49,10 @@ export default function MarketingPage() {
         <div className="lp-auth-card">
           <div className="lp-auth-card-header">
             <strong>Get started</strong>
-            <span>Free — no credit card required</span>
+            <span>Enter your email — we'll sign you in or create your account.</span>
           </div>
 
           <div className="lp-auth-section">
-            <p className="lp-auth-label">Sign in with email</p>
-            <EmailAuthForm />
-          </div>
-
-          <div className="lp-auth-or"><span>or</span></div>
-
-          <div className="lp-auth-section">
-            <p className="lp-auth-label">Create account or sign in with password</p>
             <PasswordAuthForm />
           </div>
         </div>

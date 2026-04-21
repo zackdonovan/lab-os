@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 
 import { generateOnboardingResponse } from "@/lib/labframe/ai";
 import { getAuthenticatedUser } from "@/lib/labframe/auth";
-import { createId } from "@/lib/labframe/helpers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(request: Request) {
@@ -22,25 +21,20 @@ export async function POST(request: Request) {
     return NextResponse.json(payload);
   }
 
-  await admin.from("onboarding_sessions").upsert(
-    {
-      id: createId("onboarding"),
-      workspace_id: body.workspaceId,
-      created_by: user.id,
-      status: "complete",
-      transcript: [
-        ...(body.transcript ?? []),
-        { role: "assistant", content: payload.assistantMessage }
-      ],
-      answers: payload.answers,
-      playbook: payload.playbook,
-      suggested_templates: payload.suggestedTemplates,
-      suggested_connectors: payload.suggestedConnectors
-    },
-    { onConflict: "id" }
-  );
+  await admin.from("onboarding_sessions").insert({
+    workspace_id: body.workspaceId,
+    created_by: user.id,
+    status: "complete",
+    transcript: [
+      ...(body.transcript ?? []),
+      { role: "assistant", content: payload.assistantMessage }
+    ],
+    playbook: payload.playbook ?? [],
+    suggested_templates: payload.suggestedTemplates ?? [],
+    suggested_connectors: payload.suggestedConnectors ?? [],
+    metadata: { answers: payload.answers ?? {} }
+  });
 
-  // Mark workspace orientation complete so auth callback routes correctly.
   await admin
     .from("workspaces")
     .update({ onboarding_complete: true })

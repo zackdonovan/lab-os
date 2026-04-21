@@ -1,335 +1,179 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState, useTransition, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-
-import type { OnboardingSessionRecord } from "@/lib/labframe/types";
 
 type OnboardingConciergeProps = {
   workspaceId: string;
-  session?: OnboardingSessionRecord;
 };
 
-const defaultAnswers = {
-  researchArea: "",
-  experimentTypes: "",
-  teamRoles: "",
-  institutionName: "",
-  preferredOutputStyle: "",
-  safetyNotes: "",
-  instruments: ""
-};
+type Message = { role: "assistant" | "user"; content: string };
 
-export function OnboardingConcierge({
-  workspaceId,
-  session
-}: OnboardingConciergeProps) {
+const QUESTIONS = [
+  "What's your main research area? (e.g. immune cell activation, CRISPR screening, stem cell differentiation)",
+  "What types of experiments does your team run most often? (e.g. qPCR, flow cytometry, cell culture)",
+  "Who's on the team? (e.g. PI, postdoc, grad students, technician)",
+  "What institution or lab are you at?",
+  "How do you prefer AI to format its outputs? (e.g. concise checklists, detailed summaries, bullet points)",
+  "Any safety or compliance requirements to keep in mind? (e.g. BSL-2, IRB constraints, donor traceability — or skip)",
+  "What instruments or platforms do you commonly use? (e.g. CytoFLEX, qPCR thermocycler, confocal)",
+];
+
+const ANSWER_KEYS = [
+  "researchArea",
+  "experimentTypes",
+  "teamRoles",
+  "institutionName",
+  "preferredOutputStyle",
+  "safetyNotes",
+  "instruments",
+];
+
+export function OnboardingConcierge({ workspaceId }: OnboardingConciergeProps) {
   const router = useRouter();
-  const [answers, setAnswers] = useState({
-    researchArea: session?.answers?.researchArea ?? "",
-    experimentTypes: session?.answers?.experimentTypes?.join(", ") ?? "",
-    teamRoles: session?.answers?.teamRoles?.join(", ") ?? "",
-    institutionName: session?.answers?.institutionName ?? "",
-    preferredOutputStyle: session?.answers?.preferredOutputStyle ?? "",
-    safetyNotes: session?.answers?.safetyNotes ?? "",
-    instruments: session?.answers?.instruments?.join(", ") ?? ""
-  });
-  const [summary, setSummary] = useState(session);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const [messages, setMessages] = useState<Message[]>([
+    { role: "assistant", content: "Let's orient your workspace. I'll ask a few quick questions so the AI knows your research context before you start.\n\n" + QUESTIONS[0] },
+  ]);
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [input, setInput] = useState("");
+  const [stage, setStage] = useState<"asking" | "generating" | "done">("asking");
+  const [summary, setSummary] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  function handleSend() {
+    const trimmed = input.trim();
+    if (!trimmed || stage !== "asking") return;
+
+    const key = ANSWER_KEYS[questionIndex];
+    const updatedAnswers = { ...answers, [key]: trimmed };
+    setAnswers(updatedAnswers);
+
+    const userMsg: Message = { role: "user", content: trimmed };
+    const nextIndex = questionIndex + 1;
+
+    if (nextIndex < QUESTIONS.length) {
+      setMessages((prev) => [
+        ...prev,
+        userMsg,
+        { role: "assistant", content: QUESTIONS[nextIndex] },
+      ]);
+      setQuestionIndex(nextIndex);
+      setInput("");
+      return;
+    }
+
+    // All questions answered — generate
+    const finalMessages: Message[] = [...messages, userMsg];
+    setMessages(finalMessages);
+    setInput("");
+    setStage("generating");
+
+    const transcript: Message[] = [
+      {
+        role: "assistant",
+        content: "I'll set up your workspace based on these answers.",
+      },
+      {
+        role: "user",
+        content: Object.entries(updatedAnswers)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join("\n"),
+      },
+    ];
+
+    startTransition(async () => {
+      const res = await fetch("/api/onboarding/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceId, transcript }),
+      });
+
+      if (!res.ok) {
+        setError("Something went wrong. Your answers are saved — try refreshing.");
+        setStage("asking");
+        return;
+      }
+
+      const payload = (await res.json()) as { assistantMessage: string };
+      setSummary(payload.assistantMessage);
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: payload.assistantMessage },
+      ]);
+      setStage("done");
+    });
+  }
+
   return (
-    <div className="journey-grid">
-      <section className="panel">
-        <div className="panel-header">
-          <span className="panel-eyebrow">Step 1</span>
-          <h2>Orient the workspace</h2>
-        </div>
-        <p className="body-copy">
-          Instead of dropping people into a blank chat, Labframe asks for the
-          minimum context needed to generate useful project scaffolds and AI
-          modes for the whole lab.
-        </p>
+    <div className="configure-shell">
+      <div className="configure-messages">
+        {messages.map((msg, i) => (
+          <div
+            key={i}
+            className={`configure-bubble configure-bubble-${msg.role}`}
+          >
+            {msg.role === "assistant" && (
+              <span className="configure-sender">Labframe</span>
+            )}
+            <p>{msg.content}</p>
+          </div>
+        ))}
+
+        {stage === "generating" && (
+          <div className="configure-bubble configure-bubble-assistant">
+            <span className="configure-sender">Labframe</span>
+            <p className="configure-typing">Setting up your workspace…</p>
+          </div>
+        )}
+
+        {stage === "done" && (
+          <div className="configure-done">
+            <button
+              className="primary-button"
+              onClick={() => router.push("/app")}
+            >
+              Enter workspace →
+            </button>
+          </div>
+        )}
+
+        {error && <div className="notice notice-danger">{error}</div>}
+        <div ref={bottomRef} />
+      </div>
+
+      {stage === "asking" && (
         <form
-          className="form-stack"
-          onSubmit={(event) => {
-            event.preventDefault();
-            setError(null);
-
-            const userSummary = [
-              `Research area: ${answers.researchArea || "Not provided"}`,
-              `Experiment types: ${answers.experimentTypes || "Not provided"}`,
-              `Team roles: ${answers.teamRoles || "Not provided"}`,
-              `Institution / lab: ${answers.institutionName || "Not provided"}`,
-              `Preferred output style: ${answers.preferredOutputStyle || "Not provided"}`,
-              `Safety or compliance notes: ${answers.safetyNotes || "Not provided"}`,
-              `Instruments / platforms: ${answers.instruments || "Not provided"}`
-            ].join("\n");
-
-            const transcript = [
-              {
-                role: "assistant" as const,
-                content:
-                  "I’ll turn this setup into templates, AI modes, and workspace defaults."
-              },
-              {
-                role: "user" as const,
-                content: userSummary
-              }
-            ];
-
-            startTransition(async () => {
-              const response = await fetch("/api/onboarding/session", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ workspaceId, transcript })
-              });
-
-              if (!response.ok) {
-                setError("Unable to save onboarding right now.");
-                return;
-              }
-
-              const payload = (await response.json()) as {
-                assistantMessage: string;
-                playbook: string[];
-                suggestedTemplates: string[];
-                suggestedConnectors: string[];
-                answers?: OnboardingSessionRecord["answers"];
-              };
-              setSummary({
-                ...(session ?? {
-                  id: "local",
-                  workspaceId,
-                  status: "complete",
-                  transcript,
-                  playbook: [],
-                  suggestedTemplates: [],
-                  suggestedConnectors: [],
-                  updatedAt: new Date().toISOString()
-                }),
-                transcript: [
-                  ...transcript,
-                  { role: "assistant", content: payload.assistantMessage ?? "" }
-                ],
-                answers: payload.answers ?? {
-                  researchArea: answers.researchArea,
-                  experimentTypes: answers.experimentTypes
-                    .split(",")
-                    .map((item) => item.trim())
-                    .filter(Boolean),
-                  teamRoles: answers.teamRoles
-                    .split(",")
-                    .map((item) => item.trim())
-                    .filter(Boolean),
-                  institutionName: answers.institutionName,
-                  preferredOutputStyle: answers.preferredOutputStyle,
-                  safetyNotes: answers.safetyNotes,
-                  instruments: answers.instruments
-                    .split(",")
-                    .map((item) => item.trim())
-                    .filter(Boolean)
-                },
-                playbook: payload.playbook ?? [],
-                suggestedTemplates: payload.suggestedTemplates ?? [],
-                suggestedConnectors: payload.suggestedConnectors ?? [],
-                updatedAt: new Date().toISOString()
-              });
-
-              // Redirect new users to their workspace; existing users stay on the page.
-              if (!session) {
-                router.push("/app");
-              }
-            });
+          className="configure-input-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSend();
           }}
         >
-          <div className="field">
-            <label htmlFor="research-area">Research area</label>
-            <input
-              id="research-area"
-              value={answers.researchArea}
-              onChange={(event) =>
-                setAnswers((current) => ({
-                  ...current,
-                  researchArea: event.target.value
-                }))
-              }
-              placeholder="Immune cell activation, CRISPR screening, stem cell differentiation..."
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="experiment-types">Typical experiment types</label>
-            <input
-              id="experiment-types"
-              value={answers.experimentTypes}
-              onChange={(event) =>
-                setAnswers((current) => ({
-                  ...current,
-                  experimentTypes: event.target.value
-                }))
-              }
-              placeholder="qPCR, flow cytometry, mammalian cell culture"
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="team-roles">Team roles</label>
-            <input
-              id="team-roles"
-              value={answers.teamRoles}
-              onChange={(event) =>
-                setAnswers((current) => ({
-                  ...current,
-                  teamRoles: event.target.value
-                }))
-              }
-              placeholder="PI, postdoc, grad students, technician"
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="institution-name">Institution / lab name</label>
-            <input
-              id="institution-name"
-              value={answers.institutionName}
-              onChange={(event) =>
-                setAnswers((current) => ({
-                  ...current,
-                  institutionName: event.target.value
-                }))
-              }
-              placeholder="Nguyen Lab"
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="output-style">Preferred output style</label>
-            <input
-              id="output-style"
-              value={answers.preferredOutputStyle}
-              onChange={(event) =>
-                setAnswers((current) => ({
-                  ...current,
-                  preferredOutputStyle: event.target.value
-                }))
-              }
-              placeholder="Concise checklists plus experiment logs"
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="safety-notes">Safety or compliance notes</label>
-            <textarea
-              id="safety-notes"
-              value={answers.safetyNotes}
-              onChange={(event) =>
-                setAnswers((current) => ({
-                  ...current,
-                  safetyNotes: event.target.value
-                }))
-              }
-              placeholder="BSL-2 handling, donor sample traceability, IRB constraints..."
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="instruments">Common instruments / platforms</label>
-            <input
-              id="instruments"
-              value={answers.instruments}
-              onChange={(event) =>
-                setAnswers((current) => ({
-                  ...current,
-                  instruments: event.target.value
-                }))
-              }
-              placeholder="CytoFLEX, qPCR thermocycler, incubator"
-            />
-          </div>
-          <button className="primary-button" type="submit" disabled={isPending}>
-            {isPending ? "Generating workspace setup..." : "Generate workspace setup"}
-          </button>
+          <input
+            className="configure-input"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Your answer…"
+            autoFocus
+            disabled={isPending}
+          />
           <button
-            className="secondary-button"
-            type="button"
-            onClick={() => setAnswers(defaultAnswers)}
+            className="configure-send"
+            type="submit"
+            disabled={!input.trim() || isPending}
           >
-            Reset answers
+            Send
           </button>
-          {error ? <div className="notice notice-danger">{error}</div> : null}
         </form>
-      </section>
-
-      <section className="panel">
-        <div className="panel-header">
-          <span className="panel-eyebrow">Step 2</span>
-          <h2>What the system learns</h2>
-        </div>
-        <div className="stack">
-          <div className="journey-card">
-            <strong>Research area</strong>
-            <span>{summary?.answers?.researchArea ?? "Waiting for onboarding"}</span>
-          </div>
-          <div className="journey-card">
-            <strong>Experiment families</strong>
-            <span>
-              {summary?.answers?.experimentTypes?.join(", ") ??
-                "No experiment families yet"}
-            </span>
-          </div>
-          <div className="journey-card">
-            <strong>Output defaults</strong>
-            <span>
-              {summary?.answers?.preferredOutputStyle ?? "No formatting preference yet"}
-            </span>
-          </div>
-          <div className="journey-card">
-            <strong>Lab context</strong>
-            <span>
-              {summary?.answers?.institutionName ??
-                "No institution or lab name captured yet"}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      <section className="panel">
-        <div className="panel-header">
-          <span className="panel-eyebrow">Step 3</span>
-          <h2>Generated workspace playbook</h2>
-        </div>
-        <div className="stack">
-          <div>
-            <h3>First actions</h3>
-            <ul className="compact-list">
-              {(summary?.playbook ?? []).map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </div>
-          <div>
-            <h3>Suggested templates</h3>
-            <div className="chip-row">
-              {(summary?.suggestedTemplates ?? []).map((item) => (
-                <span className="chip" key={item}>
-                  {item}
-                </span>
-              ))}
-            </div>
-          </div>
-          <div>
-            <h3>Suggested connectors</h3>
-            <div className="chip-row">
-              {(summary?.suggestedConnectors ?? []).map((item) => (
-                <span className="chip" key={item}>
-                  {item}
-                </span>
-              ))}
-            </div>
-          </div>
-          {summary?.transcript?.at(-1)?.content ? (
-            <div className="notice">
-              <strong>AI summary</strong>
-              <p>{summary.transcript.at(-1)?.content}</p>
-            </div>
-          ) : null}
-        </div>
-      </section>
+      )}
     </div>
   );
 }

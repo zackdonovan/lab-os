@@ -1,13 +1,11 @@
 import Link from "next/link";
 
-import { EmailAuthForm } from "@/components/auth/email-auth-form";
 import { PasswordAuthForm } from "@/components/auth/password-auth-form";
 
 export default async function SignInPage(props: {
   searchParams: Promise<{ next?: string }>;
 }) {
-  const searchParams = await props.searchParams;
-  const nextPath = searchParams.next;
+  const { next: nextPath } = await props.searchParams;
 
   return (
     <main style={{
@@ -32,18 +30,10 @@ export default async function SignInPage(props: {
         <div className="lp-auth-card" style={{ position: "static" }}>
           <div className="lp-auth-card-header">
             <strong>Sign in to Labframe</strong>
-            <span>No account? You'll create one below.</span>
+            <span>Enter your email — we'll sign you in or create your account.</span>
           </div>
 
           <div className="lp-auth-section">
-            <p className="lp-auth-label">Magic link</p>
-            <EmailAuthForm nextPath={nextPath} />
-          </div>
-
-          <div className="lp-auth-or"><span>or</span></div>
-
-          <div className="lp-auth-section">
-            <p className="lp-auth-label">Password</p>
             <PasswordAuthForm nextPath={nextPath} />
           </div>
         </div>
