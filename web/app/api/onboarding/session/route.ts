@@ -27,19 +27,24 @@ export async function POST(request: Request) {
       id: createId("onboarding"),
       workspace_id: body.workspaceId,
       created_by: user.id,
-      status: "active",
+      status: "complete",
       transcript: [
         ...(body.transcript ?? []),
         { role: "assistant", content: payload.assistantMessage }
       ],
+      answers: payload.answers,
       playbook: payload.playbook,
       suggested_templates: payload.suggestedTemplates,
       suggested_connectors: payload.suggestedConnectors
     },
-    {
-      onConflict: "id"
-    }
+    { onConflict: "id" }
   );
+
+  // Mark workspace orientation complete so auth callback routes correctly.
+  await admin
+    .from("workspaces")
+    .update({ onboarding_complete: true })
+    .eq("id", body.workspaceId);
 
   return NextResponse.json(payload);
 }
