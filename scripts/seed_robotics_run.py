@@ -14,9 +14,9 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 # ── Config ────────────────────────────────────────────────────────────────────
-SUPABASE_URL    = "https://ybnoodvomsncejjuufrc.supabase.co"
-SERVICE_KEY     = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inlibm9vZHZvbXNuY2VqanV1ZnJjIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NTYyMTQ5NiwiZXhwIjoyMDkxMTk3NDk2fQ.ax1WrabQXFSK6etL0SuC4gb1zJHBs5e06u5wnRZ9Zls"
-DEFAULT_WS_ID   = "7cb9a4b4-fe04-4663-b9ca-276c85c50ae0"
+SUPABASE_URL    = os.environ.get("NEXT_PUBLIC_SUPABASE_URL", "")
+SERVICE_KEY     = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+DEFAULT_WS_ID   = os.environ.get("LABFRAME_DEFAULT_WORKSPACE_ID", "")
 TARGET_EMAIL    = "benrfranc@berkeley.edu"
 CSV_PATH        = Path(__file__).parent.parent / "robotics_data" / "2026-02-09-195527.csv"
 BUCKET          = "labframe-artifacts"
