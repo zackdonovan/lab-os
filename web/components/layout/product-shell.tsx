@@ -12,11 +12,12 @@ type ProductShellProps = {
 };
 
 const navItems = [
-  { href: "/app", label: "Workspace" },
-  { href: "/analyze", label: "Analyze" },
-  { href: "/history", label: "Run Trail" },
-  { href: "/connectors", label: "Connectors" },
-  { href: "/onboarding", label: "Onboarding" },
+  { href: "/app", label: "Home" },
+  { href: "/app#projects", label: "Experiments" },
+  { href: "/app#templates", label: "Templates" },
+  { href: "/journey", label: "Journey" },
+  { href: "/onboarding", label: "Orientation" },
+  { href: "/connectors", label: "Instruments" },
   { href: "/settings", label: "Settings" }
 ] as const;
 
@@ -40,15 +41,15 @@ export function ProductShell({
         <div className="workspace-card">
           <span className="sidebar-label">Workspace</span>
           <h1>{workspace.name}</h1>
-          <p>{workspace.domain}</p>
+          <p>{workspace.institution ?? workspace.domain}</p>
           <div className="workspace-metrics">
             <div>
               <strong>{workspace.activeExperiments}</strong>
-              <span>experiments</span>
+              <span>projects</span>
             </div>
             <div>
               <strong>{workspace.activeRuns}</strong>
-              <span>runs</span>
+              <span>active sessions</span>
             </div>
             <div>
               <strong>{workspace.memberCount}</strong>
