@@ -403,7 +403,9 @@ textarea {
 .history-grid,
 .settings-grid,
 .connectors-grid,
-.detail-grid {
+.detail-grid,
+.journey-grid,
+.option-grid {
   display: grid;
   gap: 18px;
 }
@@ -422,8 +424,16 @@ textarea {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.journey-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .connectors-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.option-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .run-list,
@@ -438,11 +448,43 @@ textarea {
 .connector-card,
 .template-card,
 .timeline-card,
-.data-row {
+.data-row,
+.journey-card,
+.option-card {
   padding: 16px;
   border-radius: 18px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.58);
+}
+
+.journey-card,
+.option-card {
+  display: grid;
+  gap: 8px;
+}
+
+.journey-card strong,
+.option-card strong {
+  font-size: 1rem;
+}
+
+.journey-card span,
+.option-card span {
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.option-card {
+  text-align: left;
+  cursor: pointer;
+  transition: 160ms ease;
+}
+
+.option-card:hover,
+.option-card-active {
+  border-color: rgba(11, 124, 141, 0.34);
+  background: rgba(11, 124, 141, 0.08);
+  transform: translateY(-1px);
 }
 
 .data-row code,
@@ -639,7 +681,9 @@ tbody tr:hover {
   .auth-grid,
   .story-grid,
   .panel-grid,
-  .triple-grid {
+  .triple-grid,
+  .journey-grid,
+  .option-grid {
     grid-template-columns: 1fr;
   }
 
@@ -682,4 +726,339 @@ tbody tr:hover {
   .split-row {
     grid-template-columns: 1fr;
   }
+}
+
+/* ── Experiment workspace ──────────────────────────────────────────────────── */
+
+.section-card {
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.58);
+  display: grid;
+  gap: 10px;
+}
+
+.section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.section-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.section-action-btn {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  border-radius: 8px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+.section-action-btn:hover {
+  background: rgba(255, 255, 255, 0.8);
+  color: var(--text);
+}
+
+.mode-list {
+  display: grid;
+  gap: 12px;
+}
+
+.mode-card {
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.58);
+  display: grid;
+  gap: 10px;
+  transition: 120ms ease;
+}
+
+.mode-card:hover {
+  border-color: rgba(11, 124, 141, 0.3);
+  background: rgba(11, 124, 141, 0.04);
+}
+
+.mode-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.mode-start-btn {
+  padding: 8px 14px;
+  font-size: 0.82rem;
+  flex-shrink: 0;
+}
+
+.mode-intake {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(11, 124, 141, 0.2);
+  display: grid;
+  gap: 6px;
+}
+
+.mode-intake-lead {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--accent);
+}
+
+/* ── Journey configurator ──────────────────────────────────────────────────── */
+
+.journey-config-shell {
+  display: grid;
+  gap: 18px;
+}
+
+.journey-config-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.journey-stages-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.journey-stage-panel {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  padding: 24px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(12px);
+  display: grid;
+  gap: 16px;
+}
+
+.journey-stage-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.journey-stage-header h3 {
+  margin: 6px 0 4px;
+  font-size: 1.1rem;
+}
+
+.stage-count {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 4px 10px;
+  flex-shrink: 0;
+}
+
+.journey-step-list {
+  display: grid;
+  gap: 10px;
+}
+
+.journey-step-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.58);
+  transition: 140ms ease;
+}
+
+.journey-step-enabled {
+  border-color: rgba(11, 124, 141, 0.2);
+  background: rgba(11, 124, 141, 0.04);
+}
+
+.journey-step-disabled {
+  opacity: 0.52;
+}
+
+.journey-step-toggle-col {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.toggle-btn {
+  width: 40px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  cursor: pointer;
+  position: relative;
+  transition: 160ms ease;
+  padding: 0;
+}
+
+.toggle-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.toggle-on {
+  background: var(--accent);
+}
+
+.toggle-off {
+  background: rgba(24, 32, 40, 0.18);
+}
+
+.toggle-knob {
+  position: absolute;
+  top: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: 160ms ease;
+}
+
+.toggle-on .toggle-knob {
+  left: calc(100% - 19px);
+}
+
+.toggle-off .toggle-knob {
+  left: 3px;
+}
+
+.journey-step-body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.journey-step-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.journey-step-label {
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+
+.journey-step-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.required-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--signal);
+  background: rgba(184, 116, 26, 0.12);
+  border-radius: 999px;
+  padding: 3px 8px;
+}
+
+.step-edit-btn {
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.step-edit-btn:hover {
+  color: var(--text);
+}
+
+.journey-step-description {
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.step-label-input {
+  font-weight: 600;
+  font-size: 0.92rem;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--text);
+  min-width: 0;
+  flex: 1;
+}
+
+@media (max-width: 1180px) {
+  .journey-stages-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Cross-run compare ─────────────────────────────────────────────────────── */
+
+.run-checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid rgba(0,0,0,0.10);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.run-checkbox-row:hover {
+  border-color: var(--accent);
+  background: rgba(11,124,141,0.03);
+}
+
+.run-checkbox-row--selected {
+  border-color: var(--accent);
+  background: rgba(11,124,141,0.05);
+}
+
+.run-checkbox-row--disabled {
+  opacity: 0.45;
+}
+
+.run-checkbox-row input[type="checkbox"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
+
+.run-checkbox-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.notice.notice-warning {
+  background: rgba(184,116,26,0.08);
+  border-left: 3px solid var(--signal);
 }

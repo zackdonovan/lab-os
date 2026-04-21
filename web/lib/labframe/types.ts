@@ -11,6 +11,8 @@ export type WorkspaceRecord = {
   slug: string;
   domain: string;
   description: string;
+  institution?: string;
+  workspaceType?: "personal" | "lab";
   memberCount: number;
   onboardingComplete: boolean;
   activeExperiments: number;
@@ -94,10 +96,117 @@ export type OnboardingSessionRecord = {
   workspaceId: string;
   status: "draft" | "active" | "complete";
   transcript: Array<{ role: "assistant" | "user"; content: string }>;
+  answers?: {
+    researchArea?: string;
+    experimentTypes?: string[];
+    teamRoles?: string[];
+    institutionName?: string;
+    preferredOutputStyle?: string;
+    safetyNotes?: string;
+    instruments?: string[];
+  };
   playbook: string[];
   suggestedTemplates: string[];
   suggestedConnectors: string[];
   updatedAt: string;
+};
+
+export type TemplateRecord = {
+  id: string;
+  workspaceId: string;
+  name: string;
+  source: "lab" | "ai" | "saved-project";
+  description: string;
+  experimentType: string;
+  recommendedSections: string[];
+};
+
+export type ProjectSectionRecord = {
+  id: string;
+  title: string;
+  summary: string;
+  items: string[];
+};
+
+export type ProjectSessionRecord = {
+  id: string;
+  projectId: string;
+  title: string;
+  type: "setup" | "run-log" | "analysis" | "handoff";
+  status: "active" | "complete";
+  updatedAt: string;
+  summary: string;
+};
+
+export type AiModeRecord = {
+  id: string;
+  label: string;
+  prompt: string;
+  outputs: string[];
+};
+
+export type ProjectRecord = {
+  id: string;
+  workspaceId: string;
+  slug: string;
+  name: string;
+  objective: string;
+  experimentType: string;
+  status: "draft" | "active" | "archived";
+  stage: string;
+  source: "blank" | "ai-generated" | "prior-project" | "lab-template";
+  successDefinition: string;
+  constraints: string[];
+  priorAttempts: string[];
+  pinned: boolean;
+  archived: boolean;
+  templateName?: string;
+  aiModes: AiModeRecord[];
+  sections: ProjectSectionRecord[];
+  sessions: ProjectSessionRecord[];
+  nextSteps: string[];
+  updatedAt: string;
+};
+
+export type JourneyStep = {
+  id: string;
+  key: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  required?: boolean;
+  customLabel?: string;
+};
+
+export type JourneyStage = {
+  id: string;
+  key: string;
+  label: string;
+  description: string;
+  steps: JourneyStep[];
+};
+
+export type JourneyConfig = {
+  id: string;
+  workspaceId: string;
+  stages: JourneyStage[];
+  updatedAt: string;
+};
+
+export type BillingSnapshot = {
+  strategy: string;
+  allowanceLabel: string;
+  note: string;
+  plans: Array<{
+    name: string;
+    audience: string;
+    limit: string;
+  }>;
+  usageByFeature: Array<{
+    feature: string;
+    usage: string;
+    spendShare: string;
+  }>;
 };
 
 export type WorkspaceSnapshot = {
@@ -110,4 +219,8 @@ export type WorkspaceSnapshot = {
   analyses: AnalysisRecord[];
   connectors: ConnectorRecord[];
   onboardingSessions: OnboardingSessionRecord[];
+  templates: TemplateRecord[];
+  projects: ProjectRecord[];
+  billing: BillingSnapshot;
+  journeyConfig: JourneyConfig;
 };
