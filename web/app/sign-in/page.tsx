@@ -10,52 +10,44 @@ export default async function SignInPage(props: {
   const nextPath = searchParams.next;
 
   return (
-    <main className="auth-shell">
-      <nav className="marketing-nav">
-        <Link className="brand-lockup" href="/">
-          <span className="brand-mark">LF</span>
-          <div>
-            <strong>Labframe</strong>
-            <span>AI-native research workspaces</span>
-          </div>
-        </Link>
-        <div className="auth-actions">
-          <Link className="ghost-button" href="/">
-            Back
+    <main style={{
+      minHeight: "100vh",
+      background: "#111111",
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      justifyContent: "center",
+      padding: "40px 24px",
+      fontFamily: "var(--sans)"
+    }}>
+      <div style={{ width: "100%", maxWidth: "420px", display: "grid", gap: "32px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <Link href="/" className="lp-logo">
+            <span className="lp-mark">LF</span>
+            <strong style={{ color: "#f0ede8" }}>Labframe</strong>
           </Link>
+          <Link href="/" style={{ fontSize: "0.82rem", color: "rgba(240,237,232,0.4)" }}>← Back</Link>
         </div>
-      </nav>
 
-      <section className="auth-grid">
-        <div className="auth-panel">
-          <span className="eyebrow">Get started</span>
-          <h1>Your research workspace starts here.</h1>
-          <p>
-            Sign in or create an account. Labframe will bootstrap a workspace for you
-            automatically — no setup required.
-          </p>
-          <div className="auth-trust-row">
-            <div className="auth-trust-item">
-              <strong>UC Berkeley</strong>
-              <span>Trusted in research labs</span>
-            </div>
-            <div className="auth-trust-item">
-              <strong>Stanford</strong>
-              <span>Trusted in research labs</span>
-            </div>
+        <div className="lp-auth-card" style={{ position: "static" }}>
+          <div className="lp-auth-card-header">
+            <strong>Sign in to Labframe</strong>
+            <span>No account? You'll create one below.</span>
+          </div>
+
+          <div className="lp-auth-section">
+            <p className="lp-auth-label">Magic link</p>
+            <EmailAuthForm nextPath={nextPath} />
+          </div>
+
+          <div className="lp-auth-or"><span>or</span></div>
+
+          <div className="lp-auth-section">
+            <p className="lp-auth-label">Password</p>
+            <PasswordAuthForm nextPath={nextPath} />
           </div>
         </div>
-
-        <div className="auth-panel">
-          <span className="eyebrow">Magic link</span>
-          <h2>Sign in with email</h2>
-          <EmailAuthForm nextPath={nextPath} />
-          <div className="auth-divider"><span>or</span></div>
-          <span className="eyebrow">Password</span>
-          <h2>Create or sign in with password</h2>
-          <PasswordAuthForm nextPath={nextPath} />
-        </div>
-      </section>
+      </div>
     </main>
   );
 }

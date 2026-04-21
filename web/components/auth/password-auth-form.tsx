@@ -70,16 +70,13 @@ export function PasswordAuthForm({ nextPath }: PasswordAuthFormProps) {
             return;
           }
 
-          const bootstrap = await fetch("/api/auth/bootstrap", {
-            method: "POST"
-          });
-          if (!bootstrap.ok) {
-            setError("Signed in, but workspace bootstrap failed.");
-            return;
-          }
+          const next = await fetch("/api/auth/next");
+          const { redirect } = next.ok
+            ? ((await next.json()) as { redirect: string })
+            : { redirect: "/workspace/new" };
 
-          setNotice("Signed in. Redirecting to your workspace...");
-          router.push((nextPath ?? "/app") as Route);
+          setNotice("Signed in. Redirecting...");
+          router.push((nextPath ?? redirect) as Route);
         });
       }}
     >

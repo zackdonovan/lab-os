@@ -1,12 +1,10 @@
 import Link from "next/link";
 
+import { EmailAuthForm } from "@/components/auth/email-auth-form";
+import { PasswordAuthForm } from "@/components/auth/password-auth-form";
 import { env } from "@/lib/env";
-import { loadLegacyWorkspaceSnapshot } from "@/lib/labframe/legacy-data";
 
-export default async function MarketingPage() {
-  const snapshot = await loadLegacyWorkspaceSnapshot();
-  const project = snapshot.projects[0];
-
+export default function MarketingPage() {
   return (
     <main className="lp-shell">
 
@@ -16,74 +14,61 @@ export default async function MarketingPage() {
           <span className="lp-mark">LF</span>
           <strong>Labframe</strong>
         </Link>
-        <Link href="/sign-in" className="lp-cta-nav">
-          Sign in
-        </Link>
+        <div style={{ display: "flex", alignItems: "center", gap: "20px" }}>
+          <Link href="#features" style={{ fontSize: "0.86rem", color: "rgba(240,237,232,0.55)" }}>How it works</Link>
+          <Link href="#team" style={{ fontSize: "0.86rem", color: "rgba(240,237,232,0.55)" }}>Team</Link>
+        </div>
       </nav>
 
-      {/* Hero */}
-      <section className="lp-hero">
-        <p className="lp-proof">UC Berkeley · Stanford</p>
-        <h1 className="lp-h1">
-          Stop re-explaining<br />your experiment.
-        </h1>
-        <p className="lp-sub">
-          Every time you open a new chat, you spend five minutes re-explaining
-          what you're working on. Labframe remembers — the protocol, the controls,
-          the failed runs, all of it.
-        </p>
-        <Link href="/sign-in" className="lp-cta-primary">
-          Sign in
-        </Link>
-      </section>
-
-      {/* Product preview */}
-      <section className="lp-preview">
-        <div className="lp-workspace-mock">
-          <div className="lp-mock-bar">
-            <span className="lp-mock-dot" />
-            <span className="lp-mock-dot" />
-            <span className="lp-mock-dot" />
-            <span className="lp-mock-title">{project.name}</span>
+      {/* Hero + inline auth */}
+      <section className="lp-hero-auth">
+        <div className="lp-hero-copy">
+          <p className="lp-proof">UC Berkeley · Stanford</p>
+          <h1 className="lp-h1">
+            Turn experiments into structured, trackable research workspaces.
+          </h1>
+          <p className="lp-sub">
+            AI help for planning, troubleshooting, and documentation —
+            grounded in your experiment, not a blank chat.
+          </p>
+          <div className="lp-hero-bullets">
+            <div className="lp-bullet">
+              <span className="lp-bullet-dot" />
+              Persistent workspace per experiment — sessions, logs, and context stay intact
+            </div>
+            <div className="lp-bullet">
+              <span className="lp-bullet-dot" />
+              AI that knows your protocol, controls, and prior runs before answering
+            </div>
+            <div className="lp-bullet">
+              <span className="lp-bullet-dot" />
+              Plan, troubleshoot, summarize, draft protocols, and prepare handoffs
+            </div>
           </div>
-          <div className="lp-mock-body">
-            <div className="lp-mock-left">
-              <div className="lp-mock-label">Experiment structure</div>
-              {project.sections.map((s) => (
-                <div className="lp-mock-section" key={s.id}>
-                  <span className="lp-mock-section-title">{s.title}</span>
-                  <span className="lp-mock-section-sub">{s.items[0]}</span>
-                </div>
-              ))}
-              <div className="lp-mock-section lp-mock-section-muted">
-                <span className="lp-mock-section-title">+ Add section</span>
-              </div>
-            </div>
-            <div className="lp-mock-right">
-              <div className="lp-mock-label">AI copilot — Troubleshoot</div>
-              <div className="lp-mock-chat lp-mock-chat-ai">
-                What failed, and what did the controls look like?
-              </div>
-              <div className="lp-mock-chat lp-mock-chat-user">
-                Signal was lower than expected in donor 2. Controls looked noisy.
-              </div>
-              <div className="lp-mock-chat lp-mock-chat-ai">
-                Based on your week 1 baseline and the known donor 2 viability issue —
-                likely compensation drift. Recommend re-running with fresh controls
-                before adjusting the staining panel.
-              </div>
-              <div className="lp-mock-modes">
-                {project.aiModes.slice(0, 3).map((m) => (
-                  <span className="lp-mock-mode" key={m.id}>{m.label}</span>
-                ))}
-              </div>
-            </div>
+        </div>
+
+        <div className="lp-auth-card">
+          <div className="lp-auth-card-header">
+            <strong>Get started</strong>
+            <span>Free — no credit card required</span>
+          </div>
+
+          <div className="lp-auth-section">
+            <p className="lp-auth-label">Sign in with email</p>
+            <EmailAuthForm />
+          </div>
+
+          <div className="lp-auth-or"><span>or</span></div>
+
+          <div className="lp-auth-section">
+            <p className="lp-auth-label">Create account or sign in with password</p>
+            <PasswordAuthForm />
           </div>
         </div>
       </section>
 
       {/* Feature 1 */}
-      <section className="lp-feature lp-feature-dark">
+      <section className="lp-feature lp-feature-dark" id="features">
         <div className="lp-feature-inner">
           <div className="lp-feature-copy">
             <span className="lp-feature-num">01</span>
@@ -101,8 +86,13 @@ export default async function MarketingPage() {
           </div>
           <div className="lp-feature-visual">
             <div className="lp-session-list">
-              {project.sessions.map((s) => (
-                <div className="lp-session-item" key={s.id}>
+              {[
+                { type: "setup", title: "Initial setup", summary: "Defined donors, controls, and expected readouts." },
+                { type: "run-log", title: "Run 1 — noisy controls", summary: "Captured low signal in donor 2, proposed compensation checks." },
+                { type: "analysis", title: "Compare Ct values week 2", summary: "Investigating primer mismatch vs reagent degradation." },
+                { type: "handoff", title: "Prepare summary for PI", summary: "Need final donor comparison and next-step recommendation." },
+              ].map((s) => (
+                <div className="lp-session-item" key={s.title}>
                   <div className="lp-session-type">{s.type}</div>
                   <div className="lp-session-title">{s.title}</div>
                   <div className="lp-session-summary">{s.summary}</div>
@@ -114,7 +104,7 @@ export default async function MarketingPage() {
       </section>
 
       {/* Feature 2 */}
-      <section className="lp-feature lp-feature-light">
+      <section className="lp-feature lp-feature-mid">
         <div className="lp-feature-inner lp-feature-inner-reverse">
           <div className="lp-feature-copy">
             <span className="lp-feature-num">02</span>
@@ -125,7 +115,7 @@ export default async function MarketingPage() {
               notes — all tailored to your experiment type.
             </p>
             <p>
-              Edit any section. Delete what doesn't fit. Save the structure as a reusable
+              Edit any section. Delete what doesn't fit. Save as a reusable
               template for the whole lab.
             </p>
           </div>
@@ -150,7 +140,7 @@ export default async function MarketingPage() {
       </section>
 
       {/* Team */}
-      <section className="lp-team">
+      <section className="lp-team" id="team">
         <p className="lp-team-label">Built by</p>
         <div className="lp-team-row">
           <div className="lp-person">
@@ -165,20 +155,17 @@ export default async function MarketingPage() {
         </div>
       </section>
 
-      {/* CTA */}
-      <section className="lp-bottom-cta">
-        <h2>Your first workspace is free.</h2>
-        <p>No API keys. No setup. Describe your experiment and go.</p>
-        <div className="lp-cta-row">
-          <Link href="/sign-in" className="lp-cta-primary">
-            Create your workspace
-          </Link>
-          <a href={`mailto:${env.marketingContactEmail}`} className="lp-cta-ghost">
-            Talk to the team
-          </a>
+      {/* Footer */}
+      <footer className="lp-footer">
+        <span className="lp-logo">
+          <span className="lp-mark" style={{ width: "28px", height: "28px", fontSize: "0.65rem" }}>LF</span>
+          <strong style={{ fontSize: "0.88rem" }}>Labframe</strong>
+        </span>
+        <div style={{ display: "flex", gap: "20px", flexWrap: "wrap" }}>
+          <a href={`mailto:${env.marketingContactEmail}`} style={{ fontSize: "0.82rem", color: "rgba(240,237,232,0.4)" }}>Contact</a>
+          <Link href="/sign-in" style={{ fontSize: "0.82rem", color: "rgba(240,237,232,0.4)" }}>Sign in</Link>
         </div>
-        <span className="lp-cta-note">Used in UC Berkeley and Stanford labs</span>
-      </section>
+      </footer>
 
     </main>
   );
