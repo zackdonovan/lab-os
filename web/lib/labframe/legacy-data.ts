@@ -581,7 +581,7 @@ export async function loadLegacyWorkspaceSnapshot(): Promise<WorkspaceSnapshot> 
             key: "join-by-invite",
             label: "Join by invite",
             description: "New members land in existing lab context via invite link.",
-            enabled: true
+            enabled: false
           }
         ]
       },

@@ -16,38 +16,43 @@ export default async function SignInPage(props: {
           <span className="brand-mark">LF</span>
           <div>
             <strong>Labframe</strong>
-            <span>Invite-only workspace access</span>
+            <span>AI-native research workspaces</span>
           </div>
         </Link>
         <div className="auth-actions">
           <Link className="ghost-button" href="/">
-            Back to marketing
+            Back
           </Link>
         </div>
       </nav>
 
       <section className="auth-grid">
         <div className="auth-panel">
-          <span className="eyebrow">Sign in</span>
-          <h1>Use Labframe with or without an invite</h1>
+          <span className="eyebrow">Get started</span>
+          <h1>Your research workspace starts here.</h1>
           <p>
-            You can still use invite links for production labs, but for testing you
-            can create a normal password account and the app will bootstrap a demo
-            workspace automatically.
+            Sign in or create an account. Labframe will bootstrap a workspace for you
+            automatically — no setup required.
           </p>
-          <div className="notice">
-            If you were sent an invite link, use the same email address on the invite
-            so Labframe can attach you to the right workspace.
+          <div className="auth-trust-row">
+            <div className="auth-trust-item">
+              <strong>UC Berkeley</strong>
+              <span>Trusted in research labs</span>
+            </div>
+            <div className="auth-trust-item">
+              <strong>Stanford</strong>
+              <span>Trusted in research labs</span>
+            </div>
           </div>
         </div>
 
         <div className="auth-panel">
-          <span className="eyebrow">Email auth</span>
-          <h2>Magic link sign in</h2>
+          <span className="eyebrow">Magic link</span>
+          <h2>Sign in with email</h2>
           <EmailAuthForm nextPath={nextPath} />
-          <div style={{ height: 18 }} />
-          <span className="eyebrow">Password auth</span>
-          <h2>Create or sign into a test account</h2>
+          <div className="auth-divider"><span>or</span></div>
+          <span className="eyebrow">Password</span>
+          <h2>Create or sign in with password</h2>
           <PasswordAuthForm nextPath={nextPath} />
         </div>
       </section>

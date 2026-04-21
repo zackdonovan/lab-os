@@ -1,25 +1,12 @@
 import type { ReactNode } from "react";
 import type { Metadata } from "next";
-import { IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
 
 import "@/app/globals.css";
 
-const ibmPlexSans = IBM_Plex_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-ibm-plex-sans"
-});
-
-const ibmPlexMono = IBM_Plex_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-ibm-plex-mono"
-});
-
 export const metadata: Metadata = {
-  title: "Labframe",
+  title: "Labframe — AI-native research workspaces",
   description:
-    "Labframe is an AI-native operating layer for modern labs. Connect instruments, preserve experiment context, and analyze runs without losing the full picture."
+    "Labframe gives labs a persistent workspace for every experiment — with AI that plans, troubleshoots, summarizes, and drafts handoffs. Used in UC Berkeley and Stanford labs."
 };
 
 export default function RootLayout({
@@ -27,11 +14,7 @@ export default function RootLayout({
 }: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="en">
-      <body
-        className={`${ibmPlexSans.variable} ${ibmPlexMono.variable} app-root`}
-      >
-        {children}
-      </body>
+      <body className="app-root">{children}</body>
     </html>
   );
 }
