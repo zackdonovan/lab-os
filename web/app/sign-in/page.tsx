@@ -1,56 +1,43 @@
 import Link from "next/link";
 
-import { EmailAuthForm } from "@/components/auth/email-auth-form";
 import { PasswordAuthForm } from "@/components/auth/password-auth-form";
 
 export default async function SignInPage(props: {
   searchParams: Promise<{ next?: string }>;
 }) {
-  const searchParams = await props.searchParams;
-  const nextPath = searchParams.next;
+  const { next: nextPath } = await props.searchParams;
 
   return (
-    <main className="auth-shell">
-      <nav className="marketing-nav">
-        <Link className="brand-lockup" href="/">
-          <span className="brand-mark">LF</span>
-          <div>
-            <strong>Labframe</strong>
-            <span>Invite-only workspace access</span>
-          </div>
-        </Link>
-        <div className="auth-actions">
-          <Link className="ghost-button" href="/">
-            Back to marketing
+    <main style={{
+      minHeight: "100vh",
+      background: "#111111",
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      justifyContent: "center",
+      padding: "40px 24px",
+      fontFamily: "var(--sans)"
+    }}>
+      <div style={{ width: "100%", maxWidth: "420px", display: "grid", gap: "32px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <Link href="/" className="lp-logo">
+            <span className="lp-mark">LF</span>
+            <strong style={{ color: "#f0ede8" }}>Labframe</strong>
           </Link>
+          <Link href="/" style={{ fontSize: "0.82rem", color: "rgba(240,237,232,0.4)" }}>← Back</Link>
         </div>
-      </nav>
 
-      <section className="auth-grid">
-        <div className="auth-panel">
-          <span className="eyebrow">Sign in</span>
-          <h1>Use Labframe with or without an invite</h1>
-          <p>
-            You can still use invite links for production labs, but for testing you
-            can create a normal password account and the app will bootstrap a demo
-            workspace automatically.
-          </p>
-          <div className="notice">
-            If you were sent an invite link, use the same email address on the invite
-            so Labframe can attach you to the right workspace.
+        <div className="lp-auth-card" style={{ position: "static" }}>
+          <div className="lp-auth-card-header">
+            <strong>Sign in to Labframe</strong>
+            <span>Enter your email — we'll sign you in or create your account.</span>
+          </div>
+
+          <div className="lp-auth-section">
+            <PasswordAuthForm nextPath={nextPath} />
           </div>
         </div>
-
-        <div className="auth-panel">
-          <span className="eyebrow">Email auth</span>
-          <h2>Magic link sign in</h2>
-          <EmailAuthForm nextPath={nextPath} />
-          <div style={{ height: 18 }} />
-          <span className="eyebrow">Password auth</span>
-          <h2>Create or sign into a test account</h2>
-          <PasswordAuthForm nextPath={nextPath} />
-        </div>
-      </section>
+      </div>
     </main>
   );
 }

@@ -1,126 +1,148 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
-import type { Route } from "next";
 
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
+
+type Mode = "signin" | "signup" | "reset";
 
 type PasswordAuthFormProps = {
   nextPath?: string;
 };
 
 export function PasswordAuthForm({ nextPath }: PasswordAuthFormProps) {
-  const router = useRouter();
+  const [mode, setMode] = useState<Mode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [isSignup, setIsSignup] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+
+  function reset() {
+    setNotice(null);
+    setError(null);
+  }
+
+  function switchMode(next: Mode) {
+    reset();
+    setMode(next);
+  }
 
   return (
     <form
       className="form-stack"
       onSubmit={(event) => {
         event.preventDefault();
-        setNotice(null);
-        setError(null);
+        reset();
 
         startTransition(async () => {
           const supabase = getSupabaseBrowserClient();
           if (!supabase) {
-            setError(
-              "Supabase auth is not configured yet. Add the env vars in web/.env.local to enable password sign in."
-            );
+            setError("Auth is not configured. Add Supabase env vars in web/.env.local.");
             return;
           }
 
-          if (isSignup) {
+          if (mode === "reset") {
+            const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
+              redirectTo: `${window.location.origin}/auth/callback?next=/account/password`,
+            });
+            if (resetError) {
+              setError(resetError.message);
+            } else {
+              setNotice("Check your email for a password reset link.");
+            }
+            return;
+          }
+
+          if (mode === "signup") {
             const signup = await fetch("/api/auth/password-signup", {
               method: "POST",
-              headers: {
-                "Content-Type": "application/json"
-              },
-              body: JSON.stringify({
-                email,
-                password
-              })
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ email, password }),
             });
-
             if (!signup.ok) {
-              const payload = (await signup.json().catch(() => null)) as
-                | { error?: string }
-                | null;
-              setError(
-                payload?.error ??
-                  "Could not create the account. Try switching to sign in."
-              );
+              const payload = (await signup.json().catch(() => null)) as { error?: string } | null;
+              setError(payload?.error ?? "Could not create the account. Try signing in instead.");
               return;
             }
           }
 
-          const { error: signInError } = await supabase.auth.signInWithPassword({
-            email,
-            password
-          });
-
+          const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
           if (signInError) {
             setError(signInError.message);
             return;
           }
 
-          const bootstrap = await fetch("/api/auth/bootstrap", {
-            method: "POST"
-          });
-          if (!bootstrap.ok) {
-            setError("Signed in, but workspace bootstrap failed.");
-            return;
-          }
-
-          setNotice("Signed in. Redirecting to your workspace...");
-          router.push((nextPath ?? "/app") as Route);
+          // Hard navigation so the browser sends fresh cookies with the new request.
+          // Avoids a race where the server can't see the just-set session cookie.
+          window.location.href = nextPath ?? "/app";
         });
       }}
     >
       <div className="field">
-        <label htmlFor="password-email">Email</label>
+        <label htmlFor="pw-email">Email</label>
         <input
-          id="password-email"
+          id="pw-email"
           type="email"
           placeholder="researcher@lab.org"
           value={email}
-          onChange={(event) => setEmail(event.target.value)}
-          required
-        />
-      </div>
-      <div className="field">
-        <label htmlFor="password-pass">Password</label>
-        <input
-          id="password-pass"
-          type="password"
-          placeholder="Choose a strong password"
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
+          onChange={(e) => setEmail(e.target.value)}
           required
         />
       </div>
 
-      <div className="stack">
-        <button className="primary-button" type="submit" disabled={isPending}>
-          {isPending
-            ? "Working..."
-            : isSignup
-              ? "Create account and enter workspace"
-              : "Sign in with password"}
-        </button>
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={() => setIsSignup((current) => !current)}
-        >
-          {isSignup ? "Switch to sign in" : "Create a test account"}
-        </button>
+      {mode !== "reset" && (
+        <div className="field">
+          <label htmlFor="pw-password">Password</label>
+          <input
+            id="pw-password"
+            type="password"
+            placeholder={mode === "signup" ? "Choose a strong password" : "Your password"}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+        </div>
+      )}
+
+      <button className="primary-button" type="submit" disabled={isPending}>
+        {isPending
+          ? "Working..."
+          : mode === "signin"
+            ? "Sign in"
+            : mode === "signup"
+              ? "Create account"
+              : "Send reset link"}
+      </button>
+
+      <div style={{ display: "flex", gap: "12px", justifyContent: "center", flexWrap: "wrap" }}>
+        {mode !== "signin" && (
+          <button
+            className="ghost-link"
+            type="button"
+            onClick={() => switchMode("signin")}
+          >
+            Sign in instead
+          </button>
+        )}
+        {mode !== "signup" && (
+          <button
+            className="ghost-link"
+            type="button"
+            onClick={() => switchMode("signup")}
+          >
+            Create account
+          </button>
+        )}
+        {mode !== "reset" && (
+          <button
+            className="ghost-link"
+            type="button"
+            onClick={() => switchMode("reset")}
+          >
+            Forgot password?
+          </button>
+        )}
       </div>
 
       {notice ? <div className="notice notice-success">{notice}</div> : null}

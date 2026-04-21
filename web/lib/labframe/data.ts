@@ -2,10 +2,15 @@ import "server-only";
 
 import type {
   AnalysisRecord,
+  AiModeRecord,
+  BillingSnapshot,
   ConnectorRecord,
   ExperimentRecord,
+  JourneyConfig,
   OnboardingSessionRecord,
+  ProjectRecord,
   RunRecord,
+  TemplateRecord,
   WorkspaceSnapshot
 } from "@/lib/labframe/types";
 import { loadLegacyWorkspaceSnapshot } from "@/lib/labframe/legacy-data";
@@ -27,6 +32,14 @@ function asObject(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+}
+
+function titleCase(value: string) {
+  return value
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
 function mapExperiment(row: DatabaseRow): ExperimentRecord {
@@ -260,6 +273,149 @@ export async function getWorkspaceSnapshot(): Promise<WorkspaceSnapshot> {
   const mappedOnboarding = (onboardingSessions ?? []).map((row) =>
     mapOnboarding(row as DatabaseRow)
   );
+  const latestOnboarding = mappedOnboarding[0];
+
+  const templates: TemplateRecord[] = latestOnboarding
+    ? latestOnboarding.suggestedTemplates.map((template, index) => ({
+        id: `template-${index + 1}`,
+        workspaceId: asString(workspace.id),
+        name: template,
+        source: index === 0 ? "lab" : "ai",
+        description: `Generated from onboarding context for ${template}.`,
+        experimentType: template,
+        recommendedSections: [
+          "Objective",
+          "System / sample",
+          "Controls",
+          "Run history",
+          "Results summary",
+          "Next steps"
+        ]
+      }))
+    : [];
+
+  const sharedModes: AiModeRecord[] = [
+    {
+      id: "plan",
+      label: "Plan Experiment",
+      prompt:
+        "Clarify the goal, stage, and constraints before proposing the experiment path.",
+      outputs: ["Plan outline", "Checklist", "Risks"]
+    },
+    {
+      id: "troubleshoot",
+      label: "Troubleshoot",
+      prompt:
+        "Ask what failed, what changed, what controls were used, and rank likely causes.",
+      outputs: ["Hypotheses", "Checks", "Next run changes"]
+    },
+    {
+      id: "summarize",
+      label: "Summarize Results",
+      prompt: "Condense results, interpretation, and unresolved questions.",
+      outputs: ["Summary", "Interpretation", "Open questions"]
+    },
+    {
+      id: "protocol",
+      label: "Draft Protocol",
+      prompt: "Turn the project into an editable protocol draft.",
+      outputs: ["Protocol", "Materials", "Controls"]
+    },
+    {
+      id: "handoff",
+      label: "Prepare Report/Handoff",
+      prompt: "Prepare a PI-ready or teammate-ready project handoff.",
+      outputs: ["Handoff", "Risks", "Next steps"]
+    }
+  ];
+
+  const projects: ProjectRecord[] = mappedExperiments.map((experiment, index) => {
+    const projectRuns = mappedRuns.filter((run) => run.experimentId === experiment.id);
+    const latestRun = projectRuns[0];
+    return {
+      id: experiment.id,
+      workspaceId: experiment.workspaceId,
+      slug: experiment.slug,
+      name: experiment.name,
+      objective: experiment.description,
+      experimentType: titleCase(experiment.experimentType || experiment.name),
+      status: experiment.status,
+      stage: latestRun ? `Latest run ${new Date(latestRun.createdAt).toLocaleDateString()}` : "Planning",
+      source: index === 0 ? "ai-generated" : "lab-template",
+      successDefinition:
+        "Create a structured workspace that preserves context, logs work cleanly, and produces reusable outputs.",
+      constraints: experiment.tags,
+      priorAttempts: projectRuns.slice(0, 2).map((run) => run.notes).filter(Boolean),
+      pinned: index < 2,
+      archived: experiment.status === "archived",
+      templateName: templates[index]?.name,
+      aiModes: [...sharedModes],
+      sections: [
+        {
+          id: `${experiment.id}-objective`,
+          title: "Objective",
+          summary: "Core experiment aim and definition of success.",
+          items: [experiment.description]
+        },
+        {
+          id: `${experiment.id}-protocol`,
+          title: "Protocol / Context",
+          summary: "Persisted setup from the experiment record.",
+          items: [experiment.protocolSummary, ...experiment.tags]
+        },
+        {
+          id: `${experiment.id}-history`,
+          title: "Run History",
+          summary: "Recent sessions and linked runs.",
+          items: projectRuns.slice(0, 4).map((run) => run.title)
+        }
+      ],
+      sessions: projectRuns.slice(0, 4).map((run, runIndex) => ({
+        id: `session-${run.id}`,
+        projectId: experiment.id,
+        title: run.title,
+        type: runIndex === 0 ? "analysis" : "run-log",
+        status: run.status === "completed" ? "complete" : "active",
+        updatedAt: run.createdAt,
+        summary: run.notes || "No notes captured."
+      })),
+      nextSteps: [
+        "Review the latest run and decide whether to regenerate the structure.",
+        "Capture a concise summary for the next team update.",
+        "Promote any stable structure into a reusable template."
+      ],
+      updatedAt: experiment.lastRunAt ?? new Date().toISOString()
+    };
+  });
+
+  const billing: BillingSnapshot = {
+    strategy: "Workspace-funded SaaS with usage caps",
+    allowanceLabel: "Monthly allowance enabled",
+    note:
+      "Track usage by project, workspace, user, and feature before introducing more granular pricing.",
+    plans: [
+      {
+        name: "Founder-funded pilot",
+        audience: "Early labs",
+        limit: "Low-friction access with strict internal guardrails"
+      },
+      {
+        name: "Free trial with caps",
+        audience: "New workspaces",
+        limit: "Limited project generation, messages, and file analysis"
+      },
+      {
+        name: "Paid workspace plan",
+        audience: "Active labs",
+        limit: "Shared allowance with admin visibility into usage"
+      }
+    ],
+    usageByFeature: [
+      { feature: "Project generation", usage: `${Math.max(projects.length, 1)} projects`, spendShare: "High" },
+      { feature: "Troubleshooting", usage: `${mappedRuns.length} run-linked sessions`, spendShare: "Medium" },
+      { feature: "Summaries", usage: `${mappedAnalyses.length} stored analyses`, spendShare: "Medium" }
+    ]
+  };
 
   return {
     mode: "supabase",
@@ -279,6 +435,9 @@ export async function getWorkspaceSnapshot(): Promise<WorkspaceSnapshot> {
       slug: asString(workspace.slug),
       domain: asString(workspace.domain, "Lab workspace"),
       description: asString(workspace.description),
+      institution: asString(workspace.institution) || undefined,
+      workspaceType:
+        (asString(workspace.workspace_type) as "personal" | "lab") || "lab",
       memberCount: memberCount ?? 0,
       onboardingComplete: Boolean(workspace.onboarding_complete),
       activeExperiments: mappedExperiments.length,
@@ -290,6 +449,10 @@ export async function getWorkspaceSnapshot(): Promise<WorkspaceSnapshot> {
     runs: mappedRuns,
     analyses: mappedAnalyses,
     connectors: mappedConnectors,
-    onboardingSessions: mappedOnboarding
+    onboardingSessions: mappedOnboarding,
+    templates,
+    projects,
+    billing,
+    journeyConfig: (await loadLegacyWorkspaceSnapshot()).journeyConfig
   };
 }
