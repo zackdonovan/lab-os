@@ -1,173 +1,163 @@
 import Link from "next/link";
 
+import { PasswordAuthForm } from "@/components/auth/password-auth-form";
 import { env } from "@/lib/env";
-import { loadLegacyWorkspaceSnapshot } from "@/lib/labframe/legacy-data";
 
-export default async function MarketingPage() {
-  const legacy = await loadLegacyWorkspaceSnapshot();
-
+export default function MarketingPage() {
   return (
-    <main className="marketing-shell">
-      <nav className="marketing-nav">
-        <Link className="brand-lockup" href="/">
-          <span className="brand-mark">LF</span>
-          <div>
-            <strong>Labframe</strong>
-            <span>Context-preserving AI for experiment operations</span>
-          </div>
+    <main className="lp-shell">
+
+      {/* Nav */}
+      <nav className="lp-nav">
+        <Link href="/" className="lp-logo">
+          <span className="lp-mark">LF</span>
+          <strong>Labframe</strong>
         </Link>
-        <div className="marketing-links">
-          <Link href="#how-it-works">How it works</Link>
-          <Link href="#product">Product</Link>
-          <Link href="/sign-in" className="primary-button">
-            Sign in with invite
-          </Link>
+        <div style={{ display: "flex", alignItems: "center", gap: "20px" }}>
+          <Link href="#features" style={{ fontSize: "0.86rem", color: "rgba(240,237,232,0.55)" }}>How it works</Link>
+          <Link href="#team" style={{ fontSize: "0.86rem", color: "rgba(240,237,232,0.55)" }}>Team</Link>
         </div>
       </nav>
 
-      <section className="hero-grid">
-        <div className="hero-copy">
-          <span className="eyebrow">AI-native operating layer for modern labs</span>
-          <h1>Stop stripping away experiment context before AI ever sees it.</h1>
-          <p>
-            Labframe connects instruments, artifacts, notes, parameters, and run
-            lineage into one operating surface. Researchers can upload data or
-            attach a live run, keep the full setup intact, and get analysis or
-            troubleshooting without re-explaining the experiment every time.
+      {/* Hero + inline auth */}
+      <section className="lp-hero-auth">
+        <div className="lp-hero-copy">
+          <p className="lp-proof">UC Berkeley · Stanford</p>
+          <h1 className="lp-h1">
+            Turn experiments into structured, trackable research workspaces.
+          </h1>
+          <p className="lp-sub">
+            AI help for planning, troubleshooting, and documentation —
+            grounded in your experiment, not a blank chat.
           </p>
-          <div className="hero-actions">
-            <Link className="primary-button" href="/accept-invite">
-              Accept lab invite
-            </Link>
-            <Link className="secondary-button" href="/app">
-              Explore product scaffold
-            </Link>
+          <div className="lp-hero-bullets">
+            <div className="lp-bullet">
+              <span className="lp-bullet-dot" />
+              Persistent workspace per experiment — sessions, logs, and context stay intact
+            </div>
+            <div className="lp-bullet">
+              <span className="lp-bullet-dot" />
+              AI that knows your protocol, controls, and prior runs before answering
+            </div>
+            <div className="lp-bullet">
+              <span className="lp-bullet-dot" />
+              Plan, troubleshoot, summarize, draft protocols, and prepare handoffs
+            </div>
           </div>
         </div>
 
-        <div className="hero-card" id="product">
-          <div className="metric-grid">
-            <div className="metric">
-              <strong>{legacy.workspace.activeExperiments}</strong>
-              <span>seeded experiment tracks</span>
-            </div>
-            <div className="metric">
-              <strong>{legacy.workspace.activeRuns}</strong>
-              <span>legacy runs imported</span>
-            </div>
-            <div className="metric">
-              <strong>{legacy.connectors.length}</strong>
-              <span>connector surfaces</span>
-            </div>
+        <div className="lp-auth-card">
+          <div className="lp-auth-card-header">
+            <strong>Get started</strong>
+            <span>Enter your email — we'll sign you in or create your account.</span>
           </div>
-          <div className="spotlight-card">
-            <span className="eyebrow">What researchers see</span>
-            <h3>One product, three operational loops</h3>
-            <ul>
-              <li>Analyze new uploads and live runs with the full context ledger visible.</li>
-              <li>Replay every trial in the Run Trail with lineage, notes, and prior analysis intact.</li>
-              <li>Guide each workspace through AI onboarding so the system knows the lab’s tools and goals.</li>
-            </ul>
+
+          <div className="lp-auth-section">
+            <PasswordAuthForm />
           </div>
         </div>
       </section>
 
-      <section className="story-section" id="how-it-works">
-        <div className="story-grid">
-          <article className="story-card">
-            <span className="eyebrow">1. Invite-only access</span>
-            <h3>Labs enter through a controlled workspace</h3>
+      {/* Feature 1 */}
+      <section className="lp-feature lp-feature-dark" id="features">
+        <div className="lp-feature-inner">
+          <div className="lp-feature-copy">
+            <span className="lp-feature-num">01</span>
+            <h2>Context that survives every session.</h2>
             <p>
-              Team members accept invites, authenticate with Supabase-backed email
-              auth, and land in a workspace built for their lab instead of a generic dashboard.
+              When a run fails at 11pm, you log it. When you come back Tuesday, the AI
+              already knows the experiment, what changed, and what the controls showed.
+              It asks the right questions — not generic ones.
             </p>
-          </article>
-          <article className="story-card">
-            <span className="eyebrow">2. AI onboarding</span>
-            <h3>Concierge setup turns lab context into product structure</h3>
             <p>
-              The onboarding agent captures instruments, experiment families,
-              failure modes, desired outputs, and collaboration needs, then turns
-              them into templates, connectors, and next actions.
+              Sessions are separated inside a project. Initial setup, run logs,
+              troubleshooting, PI prep — each gets its own focused thread. One
+              experiment never bleeds into another.
             </p>
-          </article>
-          <article className="story-card">
-            <span className="eyebrow">3. Continuous experiment memory</span>
-            <h3>Every run becomes a reusable context package</h3>
-            <p>
-              Data artifacts, notes, parameters, results, and analysis summaries
-              persist into a shared timeline so later runs have continuity instead of amnesia.
-            </p>
-          </article>
+          </div>
+          <div className="lp-feature-visual">
+            <div className="lp-session-list">
+              {[
+                { type: "setup", title: "Initial setup", summary: "Defined donors, controls, and expected readouts." },
+                { type: "run-log", title: "Run 1 — noisy controls", summary: "Captured low signal in donor 2, proposed compensation checks." },
+                { type: "analysis", title: "Compare Ct values week 2", summary: "Investigating primer mismatch vs reagent degradation." },
+                { type: "handoff", title: "Prepare summary for PI", summary: "Need final donor comparison and next-step recommendation." },
+              ].map((s) => (
+                <div className="lp-session-item" key={s.title}>
+                  <div className="lp-session-type">{s.type}</div>
+                  <div className="lp-session-title">{s.title}</div>
+                  <div className="lp-session-summary">{s.summary}</div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 
-      <section className="story-section">
-        <div className="panel-grid">
-          <article className="stats-card">
-            <span className="eyebrow">Analyze page</span>
-            <h3>Where data becomes an AI-native workspace</h3>
+      {/* Feature 2 */}
+      <section className="lp-feature lp-feature-mid">
+        <div className="lp-feature-inner lp-feature-inner-reverse">
+          <div className="lp-feature-copy">
+            <span className="lp-feature-num">02</span>
+            <h2>A workspace built for your assay, not a blank doc.</h2>
             <p>
-              Left rail for intake, center canvas for analysis, right rail for “context in scope” so users can see what the AI is using.
+              Describe what you're working on. Labframe generates a structured workspace —
+              objective, conditions, controls, run log, troubleshooting, results, handoff
+              notes — all tailored to your experiment type.
             </p>
-          </article>
-          <article className="stats-card">
-            <span className="eyebrow">Run Trail</span>
-            <h3>Where labs replay every decision</h3>
             <p>
-              Timeline plus table filters for experiment, status, owner, tags, instrument, and date, with direct links into run detail and comparisons.
+              Edit any section. Delete what doesn't fit. Save as a reusable
+              template for the whole lab.
             </p>
-          </article>
-          <article className="stats-card">
-            <span className="eyebrow">Connectors</span>
-            <h3>Where ingestion becomes operational</h3>
-            <p>
-              Live telemetry and upload-based flows coexist so labs can start with files and graduate to connected instruments without replatforming.
-            </p>
-          </article>
+          </div>
+          <div className="lp-feature-visual">
+            <div className="lp-scaffold-list">
+              {[
+                { label: "Objective", detail: "Define activation comparison and readouts" },
+                { label: "Conditions & Controls", detail: "Condition A · Condition B · Unstimulated" },
+                { label: "Protocol", detail: "PBMC thaw · staining panel · acquisition" },
+                { label: "Run Log", detail: "3 sessions — 1 active, 2 complete" },
+                { label: "Troubleshooting", detail: "Donor 2 low signal — investigating" },
+                { label: "Handoff / Report", detail: "PI summary in progress" },
+              ].map((item) => (
+                <div className="lp-scaffold-row" key={item.label}>
+                  <span className="lp-scaffold-label">{item.label}</span>
+                  <span className="lp-scaffold-detail">{item.detail}</span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 
-      <section className="story-section">
-        <div className="triple-grid">
-          <article className="story-card">
-            <span className="eyebrow">Backed by Supabase</span>
-            <h3>Auth, Postgres, Storage, Realtime</h3>
-            <p>
-              Invite-only access, structured experiment records, private artifact
-              buckets, and workspace-scoped row-level security are built into the implementation.
-            </p>
-          </article>
-          <article className="story-card">
-            <span className="eyebrow">Hybrid architecture</span>
-            <h3>Web app on Vercel, Python for instrument work</h3>
-            <p>
-              The new Next.js product layer handles auth, UX, and product APIs while the
-              existing Python stack keeps device communication and ingestion responsibilities.
-            </p>
-          </article>
-          <article className="story-card">
-            <span className="eyebrow">Deployment-ready repo</span>
-            <h3>Scaffolded for Vercel + Railway/Render</h3>
-            <p>
-              This repo now includes a deployable `web/` app, Supabase SQL migrations,
-              and import / internal ingest paths for the legacy workbench data.
-            </p>
-          </article>
+      {/* Team */}
+      <section className="lp-team" id="team">
+        <p className="lp-team-label">Built by</p>
+        <div className="lp-team-row">
+          <div className="lp-person">
+            <span className="lp-person-name">Benjamin Franc</span>
+            <span className="lp-person-bio">UC Berkeley EECS. RLHF and agentic AI research.</span>
+          </div>
+          <div className="lp-team-divider" />
+          <div className="lp-person">
+            <span className="lp-person-name">Zack Donovan</span>
+            <span className="lp-person-bio">Stanford Physics & CS. Research in Prof. Hollberg's atomic physics lab on optical frequency standards.</span>
+          </div>
         </div>
       </section>
 
-      <section className="story-section">
-        <div className="spotlight-card">
-          <span className="eyebrow">Request access</span>
-          <h3>Need an invite for your lab?</h3>
-          <p>
-            Use the invite flow if your workspace already exists, or contact{" "}
-            <a href={`mailto:${env.marketingContactEmail}`}>{env.marketingContactEmail}</a>{" "}
-            to seed a pilot workspace and migrate your first experiment history.
-          </p>
+      {/* Footer */}
+      <footer className="lp-footer">
+        <span className="lp-logo">
+          <span className="lp-mark" style={{ width: "28px", height: "28px", fontSize: "0.65rem" }}>LF</span>
+          <strong style={{ fontSize: "0.88rem" }}>Labframe</strong>
+        </span>
+        <div style={{ display: "flex", gap: "20px", flexWrap: "wrap" }}>
+          <a href={`mailto:${env.marketingContactEmail}`} style={{ fontSize: "0.82rem", color: "rgba(240,237,232,0.4)" }}>Contact</a>
+          <Link href="/sign-in" style={{ fontSize: "0.82rem", color: "rgba(240,237,232,0.4)" }}>Sign in</Link>
         </div>
-      </section>
+      </footer>
+
     </main>
   );
 }

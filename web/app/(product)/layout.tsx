@@ -14,7 +14,7 @@ export default async function ProductLayout({
     <ProductShell
       viewer={snapshot.viewer}
       workspace={snapshot.workspace}
-      mode={snapshot.mode}
+      mode={snapshot.mode as "legacy" | "supabase"}
     >
       {children}
     </ProductShell>

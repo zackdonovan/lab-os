@@ -1,31 +1,53 @@
-import { PageHeader } from "@/components/layout/page-header";
-import { InviteManager } from "@/components/settings/invite-manager";
-import { Panel } from "@/components/ui/panel";
-import { getWorkspaceSnapshot } from "@/lib/labframe/data";
+import { redirect } from "next/navigation";
+
+import { WorkspaceConfigForm } from "@/components/settings/workspace-config-form";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export default async function SettingsPage() {
-  const snapshot = await getWorkspaceSnapshot();
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) redirect("/sign-in");
+
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) redirect("/sign-in");
+
+  const admin = createSupabaseAdminClient();
+  if (!admin) redirect("/sign-in");
+
+  const { data: membership } = await admin
+    .from("workspace_members")
+    .select("workspace_id, workspace:workspaces(id, name, metadata)")
+    .eq("user_id", user.id)
+    .limit(1)
+    .maybeSingle();
+
+  if (!membership) redirect("/workspace/new");
+
+  const workspace = Array.isArray(membership.workspace)
+    ? membership.workspace[0]
+    : membership.workspace;
+
+  const workspaceId = (workspace as { id: string }).id;
+  const workspaceName = (workspace as { name: string }).name;
+  const meta = (workspace as { metadata?: { config?: Record<string, string> } }).metadata ?? {};
+  const initialConfig: Record<string, string> = meta.config ?? {};
 
   return (
-    <>
-      <PageHeader
-        eyebrow="Workspace admin"
-        title="Settings and access"
-        description="Manage membership, invite-only access, connector defaults, and the infrastructure assumptions behind the Labframe workspace."
-      />
-      <div className="settings-grid">
-        <Panel eyebrow="Access control" title="Invite teammates">
-          <InviteManager workspaceId={snapshot.workspace.id} />
-        </Panel>
-        <Panel eyebrow="Current state" title="Workspace defaults">
-          <ul className="compact-list">
-            <li>{snapshot.workspace.memberCount} workspace member(s)</li>
-            <li>{snapshot.workspace.activeExperiments} experiment(s)</li>
-            <li>{snapshot.connectors.length} connector(s)</li>
-            <li>{snapshot.mode === "supabase" ? "Supabase-backed state active" : "Running from legacy import seed data"}</li>
-          </ul>
-        </Panel>
+    <div className="settings-shell">
+      <div className="settings-header">
+        <h1>Settings</h1>
+        <p>{workspaceName}</p>
       </div>
-    </>
+
+      <div className="settings-section">
+        <div className="settings-section-label">
+          <strong>Lab context</strong>
+          <span>Used by the AI across all projects in this workspace. Helps ground answers in your specific research environment.</span>
+        </div>
+        <div className="settings-section-body">
+          <WorkspaceConfigForm workspaceId={workspaceId} initialConfig={initialConfig} />
+        </div>
+      </div>
+    </div>
   );
 }
