@@ -13,11 +13,12 @@ export async function POST(
 
   const { id: projectId, runId } = await params;
   const body = (await request.json()) as {
-    workspaceId: string;
     filename: string;
     storagePath: string;
     fileSize: number;
     mimeType: string;
+    sectionId?: string;
+    integrationSlug?: string;
   };
 
   const admin = createSupabaseAdminClient();
@@ -28,11 +29,12 @@ export async function POST(
     .insert({
       run_id: runId,
       project_id: projectId,
-      workspace_id: body.workspaceId,
       filename: body.filename,
       storage_path: body.storagePath,
       file_size: body.fileSize,
       mime_type: body.mimeType,
+      section_id: body.sectionId ?? null,
+      integration_slug: body.integrationSlug ?? null,
       uploaded_by: user.id,
     })
     .select("id")

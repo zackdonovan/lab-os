@@ -1,20 +1,27 @@
 import type { ReactNode } from "react";
 
 import { ProductShell } from "@/components/layout/product-shell";
-import { getWorkspaceSnapshot } from "@/lib/labframe/data";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export default async function ProductLayout({
-  children
+  children,
 }: {
   children: ReactNode;
 }) {
-  const snapshot = await getWorkspaceSnapshot();
+  const supabase = await createSupabaseServerClient();
+  const user = (await supabase?.auth.getUser())?.data.user ?? null;
 
   return (
     <ProductShell
-      viewer={snapshot.viewer}
-      workspace={snapshot.workspace}
-      mode={snapshot.mode as "legacy" | "supabase"}
+      viewer={{
+        id: user?.id,
+        email: user?.email ?? undefined,
+        name:
+          typeof user?.user_metadata?.full_name === "string"
+            ? user.user_metadata.full_name
+            : undefined,
+        authenticated: Boolean(user),
+      }}
     >
       {children}
     </ProductShell>

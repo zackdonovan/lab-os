@@ -4,456 +4,425 @@ import { useState, useTransition, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import type { Route } from "next";
 
-import type { ProjectSectionRecord } from "@/lib/labframe/types";
-
-type Mode = "choose" | "blank" | "ai" | "template" | "prior";
-type AiStep = "intake" | "preview" | "saving";
+import type { ProjectAutonomy } from "@/lib/labframe/types";
 
 type Message = { role: "assistant" | "user"; content: string };
 
-const INTAKE_QUESTIONS = [
-  "What are you trying to do? Describe the goal of this project.",
-  "What system or sample are you working with? (cell line, organism, reagent, etc.)",
-  "What stage are you in? (early planning, mid-experiment, troubleshooting, analysis)",
-  "What constraints do you have? (time, equipment limits, sample availability, etc. — or skip)",
-  "What has already been tried? (previous approaches, failed runs — or skip if new)",
-  "What does success look like? How will you know the project worked?",
-];
-
-const INTAKE_KEYS = ["goal", "systemSample", "stage", "constraints", "priorAttempts", "success"];
+type Shape = {
+  name: string;
+  description: string;
+  labTag: string | null;
+  experimentType:
+    | "general"
+    | "wet-lab"
+    | "ml-research"
+    | "robotics"
+    | "analytical-chem"
+    | "microscopy";
+  autonomy: ProjectAutonomy;
+  sections: Array<{
+    title: string;
+    summary: string;
+    sectionType: string;
+    items: string[];
+  }>;
+  suggestedIntegrations: string[];
+  nextQuestion: string | null;
+  confidence: "low" | "medium" | "high";
+};
 
 type CreateProjectProps = {
-  workspaceId: string;
-  workspaceContext?: string;
   existingProjects?: Array<{ id: string; name: string; metadata?: unknown }>;
 };
 
-export function CreateProject({ workspaceId, workspaceContext = "", existingProjects = [] }: CreateProjectProps) {
+const OPENING_QUESTION =
+  "What are you working on? Tell me about the project — what you're studying, what lab or group you're in, what equipment or tools you use, and how autonomous you want the AI to be.";
+
+export function CreateProject({ existingProjects = [] }: CreateProjectProps) {
   const router = useRouter();
   const bottomRef = useRef<HTMLDivElement>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
-  const [mode, setMode] = useState<Mode>("choose");
-  const [aiStep, setAiStep] = useState<AiStep>("intake");
-
-  // Blank mode
-  const [blankName, setBlankName] = useState("");
-
-  // AI mode
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [questionIndex, setQuestionIndex] = useState(0);
-  const [intakeAnswers, setIntakeAnswers] = useState<Record<string, string>>({});
+  const [messages, setMessages] = useState<Message[]>([
+    { role: "assistant", content: OPENING_QUESTION },
+  ]);
   const [chatInput, setChatInput] = useState("");
-  const [generatedSections, setGeneratedSections] = useState<ProjectSectionRecord[]>([]);
-  const [generatedName, setGeneratedName] = useState("");
-  const [generatedType, setGeneratedType] = useState("");
-  const [generatedActivityLabel, setGeneratedActivityLabel] = useState("experiment");
-  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
-  const [editContent, setEditContent] = useState("");
-
-  const [error, setError] = useState<string | null>(null);
+  const [shape, setShape] = useState<Shape | null>(null);
   const [isPending, startTransition] = useTransition();
-
-  useEffect(() => {
-    if (mode === "ai" && messages.length === 0) {
-      setMessages([{ role: "assistant", content: INTAKE_QUESTIONS[0] }]);
-    }
-  }, [mode, messages.length]);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, shape]);
 
-  function handleIntakeSend() {
+  // Auto-grow the chat textarea as the user types.
+  useEffect(() => {
+    const el = chatInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
+  }, [chatInput]);
+
+  function sendTurn() {
     const trimmed = chatInput.trim();
     if (!trimmed) return;
 
-    const key = INTAKE_KEYS[questionIndex];
-    const updated = { ...intakeAnswers, [key]: trimmed };
-    setIntakeAnswers(updated);
-
-    const userMsg: Message = { role: "user", content: trimmed };
-    const nextIndex = questionIndex + 1;
-
-    if (nextIndex < INTAKE_QUESTIONS.length) {
-      setMessages((prev) => [...prev, userMsg, { role: "assistant", content: INTAKE_QUESTIONS[nextIndex] }]);
-      setQuestionIndex(nextIndex);
-      setChatInput("");
-      return;
-    }
-
-    setMessages((prev) => [
-      ...prev,
-      userMsg,
-      { role: "assistant", content: "Generating your project workspace…" },
-    ]);
+    const nextMessages: Message[] = [...messages, { role: "user", content: trimmed }];
+    setMessages(nextMessages);
     setChatInput("");
+    setError(null);
 
     startTransition(async () => {
-      const res = await fetch("/api/projects/generate", {
+      const res = await fetch("/api/projects/shape", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...updated, workspaceContext }),
+        body: JSON.stringify({ transcript: nextMessages }),
       });
 
       if (!res.ok) {
-        setError("Failed to generate project. Try again.");
+        const { error: msg } = await res.json().catch(() => ({ error: "Shape request failed." }));
+        setError(msg);
         return;
       }
 
-      const { project } = (await res.json()) as {
-        project: {
-          name: string;
-          experimentType: string;
-          activityLabel?: string;
-          sections: ProjectSectionRecord[];
-        };
-      };
+      const { shape: newShape } = (await res.json()) as { shape: Shape };
+      setShape(newShape);
 
-      setGeneratedName(project.name);
-      setGeneratedType(project.experimentType);
-      setGeneratedActivityLabel(project.activityLabel ?? "experiment");
-      setGeneratedSections(project.sections);
-      setAiStep("preview");
+      if (newShape.nextQuestion) {
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: newShape.nextQuestion as string },
+        ]);
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content:
+              "Here's what I've shaped. Edit anything on the right, then confirm to open your project.",
+          },
+        ]);
+      }
     });
   }
 
-  function deleteSection(id: string) {
-    setGeneratedSections((prev) => prev.filter((s) => s.id !== id));
+  function updateShape(patch: Partial<Shape>) {
+    if (!shape) return;
+    setShape({ ...shape, ...patch });
   }
 
-  function startEdit(section: ProjectSectionRecord) {
-    setEditingSectionId(section.id);
-    setEditContent([section.summary, ...(section.items ?? [])].filter(Boolean).join("\n"));
+  function updateSection(index: number, patch: Partial<Shape["sections"][number]>) {
+    if (!shape) return;
+    setShape({
+      ...shape,
+      sections: shape.sections.map((s, i) => (i === index ? { ...s, ...patch } : s)),
+    });
   }
 
-  function saveEdit(id: string) {
-    const lines = editContent.split("\n").map((l) => l.trim()).filter(Boolean);
-    setGeneratedSections((prev) =>
-      prev.map((s) =>
-        s.id === id ? { ...s, summary: lines[0] ?? "", items: lines.slice(1) } : s
-      )
-    );
-    setEditingSectionId(null);
+  function deleteSection(index: number) {
+    if (!shape) return;
+    setShape({ ...shape, sections: shape.sections.filter((_, i) => i !== index) });
   }
 
   function addSection() {
-    const newId = Math.random().toString(36).slice(2);
-    setGeneratedSections((prev) => [
-      ...prev,
-      { id: newId, title: "New section", summary: "", items: [] },
-    ]);
-    setEditingSectionId(newId);
-    setEditContent("");
+    if (!shape) return;
+    setShape({
+      ...shape,
+      sections: [
+        ...shape.sections,
+        { title: "New section", summary: "", sectionType: "notes", items: [] },
+      ],
+    });
+  }
+
+  function toggleIntegration(slug: string) {
+    if (!shape) return;
+    const has = shape.suggestedIntegrations.includes(slug);
+    setShape({
+      ...shape,
+      suggestedIntegrations: has
+        ? shape.suggestedIntegrations.filter((s) => s !== slug)
+        : [...shape.suggestedIntegrations, slug],
+    });
   }
 
   function confirmCreate() {
-    startTransition(async () => {
+    if (!shape) return;
+    setCreating(true);
+    setError(null);
+    (async () => {
       const res = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          workspaceId,
-          name: generatedName,
+          name: shape.name,
+          description: shape.description,
+          labTag: shape.labTag ?? undefined,
+          experimentType: shape.experimentType,
+          autonomy: shape.autonomy,
+          sections: shape.sections,
+          integrations: shape.suggestedIntegrations,
           source: "ai-generated",
-          experimentType: generatedType,
-          metadata: {
-            source: "ai-generated",
-            intake: intakeAnswers,
-            activityLabel: generatedActivityLabel,
-            sections: generatedSections,
-          },
         }),
       });
 
       if (!res.ok) {
-        setError("Failed to save project.");
+        const { error: msg } = await res.json().catch(() => ({ error: "Creation failed." }));
+        setError(msg);
+        setCreating(false);
         return;
       }
 
       const { projectId } = (await res.json()) as { projectId: string };
       router.push(`/app/projects/${projectId}` as Route);
-    });
+    })();
   }
 
-  function createBlank() {
-    if (!blankName.trim()) return;
-    startTransition(async () => {
-      const res = await fetch("/api/projects", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceId,
-          name: blankName.trim(),
-          source: "blank",
-          metadata: { source: "blank", sections: [] },
-        }),
-      });
+  const readyToCreate =
+    shape !== null && (shape.nextQuestion === null || shape.confidence !== "low");
 
-      if (!res.ok) {
-        setError("Failed to create project.");
-        return;
-      }
-
-      const { projectId } = (await res.json()) as { projectId: string };
-      router.push(`/app/projects/${projectId}` as Route);
-    });
-  }
-
-  // ── Choose mode ──────────────────────────────────────────────────────────────
-
-  if (mode === "choose") {
-    return (
-      <div className="cp-shell">
+  return (
+    <div className="cp-shell cp-shell-split">
+      <div className="cp-split-chat">
         <div className="cp-header">
           <h1>New project</h1>
-          <p>How do you want to start?</p>
+          <p>Describe what you&rsquo;re working on. I&rsquo;ll shape the project for you.</p>
         </div>
-        <div className="cp-options">
-          {[
-            {
-              id: "blank" as Mode,
-              title: "Blank",
-              desc: "Start with an empty workspace. Add sections as you go.",
-            },
-            {
-              id: "ai" as Mode,
-              title: "AI-generated",
-              desc: "Answer 6 quick questions. The AI builds a structured workspace tailored to your experiment.",
-            },
-            {
-              id: "prior" as Mode,
-              title: "Use a prior project",
-              desc: "Copy the structure from one of your existing projects.",
-            },
-            {
-              id: "template" as Mode,
-              title: "Use a lab template",
-              desc: "Start from a saved template your workspace has built up.",
-            },
-          ].map((opt) => (
-            <button
-              key={opt.id}
-              className="cp-option"
-              onClick={() => setMode(opt.id)}
-            >
-              <strong>{opt.title}</strong>
-              <span>{opt.desc}</span>
-            </button>
+
+        <div className="configure-messages" style={{ flex: 1, overflowY: "auto" }}>
+          {messages.map((msg, i) => (
+            <div key={i} className={`configure-bubble configure-bubble-${msg.role}`}>
+              {msg.role === "assistant" && <span className="configure-sender">Labframe</span>}
+              <p>{msg.content}</p>
+            </div>
           ))}
-        </div>
-      </div>
-    );
-  }
-
-  // ── Blank mode ────────────────────────────────────────────────────────────────
-
-  if (mode === "blank") {
-    return (
-      <div className="cp-shell">
-        <button className="cp-back" onClick={() => setMode("choose")}>← Back</button>
-        <div className="cp-header">
-          <h1>New blank project</h1>
-        </div>
-        <form
-          className="cp-form"
-          onSubmit={(e) => { e.preventDefault(); createBlank(); }}
-        >
-          <div className="field">
-            <label htmlFor="blank-name">Project name</label>
-            <input
-              id="blank-name"
-              value={blankName}
-              onChange={(e) => setBlankName(e.target.value)}
-              placeholder="qPCR Primer Optimization"
-              autoFocus
-              required
-            />
-          </div>
+          {isPending && (
+            <div className="configure-bubble configure-bubble-assistant">
+              <span className="configure-sender">Labframe</span>
+              <p className="configure-typing">Shaping…</p>
+            </div>
+          )}
           {error && <div className="notice notice-danger">{error}</div>}
-          <button className="primary-button" type="submit" disabled={isPending || !blankName.trim()}>
-            {isPending ? "Creating…" : "Create project"}
+          <div ref={bottomRef} />
+        </div>
+
+        <form
+          className="configure-input-row cp-chat-input-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            sendTurn();
+          }}
+        >
+          <textarea
+            ref={chatInputRef}
+            className="configure-input cp-chat-input"
+            rows={2}
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                sendTurn();
+              }
+            }}
+            placeholder={shape && !shape.nextQuestion ? "Add more context…" : "Your answer… (Enter to send, Shift+Enter for new line)"}
+            autoFocus
+            disabled={isPending || creating}
+          />
+          <button
+            className="configure-send"
+            type="submit"
+            disabled={!chatInput.trim() || isPending || creating}
+          >
+            Send
           </button>
         </form>
-      </div>
-    );
-  }
 
-  // ── Prior project ─────────────────────────────────────────────────────────────
-
-  if (mode === "prior") {
-    return (
-      <div className="cp-shell">
-        <button className="cp-back" onClick={() => setMode("choose")}>← Back</button>
-        <div className="cp-header">
-          <h1>Copy a prior project</h1>
-          <p>Choose a project to copy its section structure.</p>
-        </div>
-        {existingProjects.length === 0 ? (
-          <p style={{ color: "var(--muted)", fontSize: "0.9rem" }}>No existing projects yet.</p>
-        ) : (
-          <div className="cp-options">
-            {existingProjects.map((p) => (
-              <button
-                key={p.id}
-                className="cp-option"
-                onClick={() => {
-                  const meta = p.metadata as { sections?: ProjectSectionRecord[] } | null;
-                  setGeneratedSections(meta?.sections ?? []);
-                  setGeneratedName(`Copy of ${p.name}`);
-                  setGeneratedType("general");
-                  setMode("ai");
-                  setAiStep("preview");
-                }}
-              >
-                <strong>{p.name}</strong>
-              </button>
-            ))}
+        {existingProjects.length > 0 && (
+          <div className="cp-existing">
+            <span className="sidebar-label">Your other projects</span>
+            <ul>
+              {existingProjects.slice(0, 4).map((p) => (
+                <li key={p.id}>{p.name}</li>
+              ))}
+            </ul>
           </div>
         )}
       </div>
-    );
-  }
 
-  // ── Template mode (placeholder) ──────────────────────────────────────────────
-
-  if (mode === "template") {
-    return (
-      <div className="cp-shell">
-        <button className="cp-back" onClick={() => setMode("choose")}>← Back</button>
-        <div className="cp-header">
-          <h1>Lab templates</h1>
-          <p>No templates saved yet. Create a project and save it as a template.</p>
-        </div>
-        <button className="secondary-button" onClick={() => setMode("choose")}>Back to options</button>
-      </div>
-    );
-  }
-
-  // ── AI intake ─────────────────────────────────────────────────────────────────
-
-  if (mode === "ai" && aiStep === "intake") {
-    return (
-      <div className="cp-shell">
-        <button className="cp-back" onClick={() => setMode("choose")}>← Back</button>
-        <div className="configure-shell" style={{ height: "calc(100vh - 160px)" }}>
-          <div className="configure-messages">
-            {messages.map((msg, i) => (
-              <div key={i} className={`configure-bubble configure-bubble-${msg.role}`}>
-                {msg.role === "assistant" && <span className="configure-sender">Labframe</span>}
-                <p>{msg.content}</p>
+      <div className="cp-split-preview">
+        {!shape ? (
+          <div className="cp-preview-empty">
+            <p>A preview will appear here once you describe your project.</p>
+          </div>
+        ) : (
+          <div className="cp-preview-inner">
+            <div className="cp-preview-header">
+              <div className="field">
+                <label>Project name</label>
+                <input
+                  className="pw-section-title-input"
+                  value={shape.name}
+                  onChange={(e) => updateShape({ name: e.target.value })}
+                />
               </div>
-            ))}
-            {isPending && (
-              <div className="configure-bubble configure-bubble-assistant">
-                <span className="configure-sender">Labframe</span>
-                <p className="configure-typing">Generating workspace structure…</p>
+              <div className="field">
+                <label>Description</label>
+                <textarea
+                  className="pw-section-content-input cp-description-input"
+                  value={shape.description}
+                  onChange={(e) => updateShape({ description: e.target.value })}
+                  rows={6}
+                  placeholder="One-paragraph summary of the project."
+                />
               </div>
-            )}
-            {error && <div className="notice notice-danger">{error}</div>}
-            <div ref={bottomRef} />
-          </div>
-          <form
-            className="configure-input-row"
-            onSubmit={(e) => { e.preventDefault(); handleIntakeSend(); }}
-          >
-            <input
-              className="configure-input"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Your answer…"
-              autoFocus
-              disabled={isPending}
-            />
-            <button
-              className="configure-send"
-              type="submit"
-              disabled={!chatInput.trim() || isPending}
-            >
-              Send
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
+              <div className="cp-preview-row">
+                <div className="field" style={{ flex: 1 }}>
+                  <label>Lab / group</label>
+                  <input
+                    className="pw-section-title-input"
+                    value={shape.labTag ?? ""}
+                    onChange={(e) =>
+                      updateShape({ labTag: e.target.value.trim() ? e.target.value : null })
+                    }
+                    placeholder="Chen Lab · MIT"
+                  />
+                </div>
+                <div className="field" style={{ flex: 1 }}>
+                  <label>Domain</label>
+                  <select
+                    className="pw-section-title-input"
+                    value={shape.experimentType}
+                    onChange={(e) =>
+                      updateShape({
+                        experimentType: e.target.value as Shape["experimentType"],
+                      })
+                    }
+                  >
+                    <option value="general">General</option>
+                    <option value="wet-lab">Wet lab</option>
+                    <option value="ml-research">ML research</option>
+                    <option value="robotics">Robotics</option>
+                    <option value="analytical-chem">Analytical chemistry</option>
+                    <option value="microscopy">Microscopy / imaging</option>
+                  </select>
+                </div>
+              </div>
+              <div className="field">
+                <label>Autonomy default</label>
+                <AutonomyDial
+                  value={shape.autonomy}
+                  onChange={(v) => updateShape({ autonomy: v })}
+                />
+              </div>
+            </div>
 
-  // ── AI preview ────────────────────────────────────────────────────────────────
-
-  if (mode === "ai" && aiStep === "preview") {
-    return (
-      <div className="cp-shell cp-preview-shell">
-        <div className="cp-preview-header">
-          <div>
-            <h1>{generatedName}</h1>
-            {generatedType && <span className="cp-type-badge">{generatedType}</span>}
-          </div>
-          <div style={{ display: "flex", gap: "10px" }}>
-            <button className="secondary-button" onClick={addSection}>+ Add section</button>
-            <button
-              className="primary-button"
-              onClick={confirmCreate}
-              disabled={isPending}
-            >
-              {isPending ? "Saving…" : "Confirm and open →"}
-            </button>
-          </div>
-        </div>
-
-        <p style={{ color: "var(--muted)", fontSize: "0.88rem", marginBottom: "24px" }}>
-          Review the generated structure. Edit, delete, or add sections before saving.
-        </p>
-
-        {error && <div className="notice notice-danger">{error}</div>}
-
-        <div className="cp-sections">
-          {generatedSections.map((section) => (
-            <div key={section.id} className="cp-section-card">
-              {editingSectionId === section.id ? (
-                <div className="cp-section-edit">
+            <div className="cp-preview-section-list">
+              <div className="cp-preview-section-header">
+                <span className="sidebar-label">Sections</span>
+                <button className="secondary-button" onClick={addSection}>
+                  + Add
+                </button>
+              </div>
+              {shape.sections.map((section, i) => (
+                <div key={i} className="cp-section-card">
                   <input
                     className="cp-section-title-input"
-                    defaultValue={section.title}
-                    onChange={(e) =>
-                      setGeneratedSections((prev) =>
-                        prev.map((s) => s.id === section.id ? { ...s, title: e.target.value } : s)
-                      )
-                    }
+                    value={section.title}
+                    onChange={(e) => updateSection(i, { title: e.target.value })}
                   />
                   <textarea
                     className="cp-section-content-input"
-                    value={editContent}
-                    onChange={(e) => setEditContent(e.target.value)}
-                    placeholder="Section summary on first line, then items one per line…"
-                    rows={5}
+                    value={section.summary}
+                    onChange={(e) => updateSection(i, { summary: e.target.value })}
+                    rows={2}
                   />
-                  <div style={{ display: "flex", gap: "8px" }}>
-                    <button className="primary-button" style={{ fontSize: "0.82rem", padding: "8px 14px" }} onClick={() => saveEdit(section.id)}>Save</button>
-                    <button className="secondary-button" style={{ fontSize: "0.82rem", padding: "8px 14px" }} onClick={() => setEditingSectionId(null)}>Cancel</button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="cp-section-card-header">
-                    <strong>{section.title}</strong>
-                    <div style={{ display: "flex", gap: "8px" }}>
-                      <button className="ghost-link" onClick={() => startEdit(section)}>Edit</button>
-                      <button className="ghost-link" style={{ color: "rgba(200,60,60,0.7)" }} onClick={() => deleteSection(section.id)}>Delete</button>
-                    </div>
-                  </div>
-                  {section.summary && <p className="cp-section-summary">{section.summary}</p>}
-                  {section.items?.length > 0 && (
+                  {section.items.length > 0 && (
                     <ul className="cp-section-items">
-                      {section.items.map((item, i) => <li key={i}>{item}</li>)}
+                      {section.items.map((item, j) => (
+                        <li key={j}>{item}</li>
+                      ))}
                     </ul>
                   )}
-                </>
+                  <button
+                    className="ghost-link"
+                    style={{ color: "rgba(200,60,60,0.7)", alignSelf: "flex-start" }}
+                    onClick={() => deleteSection(i)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {shape.suggestedIntegrations.length > 0 && (
+              <div className="cp-preview-section-list">
+                <span className="sidebar-label">Integrations to connect</span>
+                <div className="cp-integration-chips">
+                  {shape.suggestedIntegrations.map((slug) => (
+                    <span key={slug} className="cp-integration-chip">
+                      {slug}
+                      <button className="ghost-link" onClick={() => toggleIntegration(slug)}>
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <span className="field-help">
+                  Flagged for setup after the project is created — you&rsquo;ll be prompted from the project
+                  page.
+                </span>
+              </div>
+            )}
+
+            <div className="cp-preview-footer">
+              <button
+                className="primary-button"
+                onClick={confirmCreate}
+                disabled={!readyToCreate || creating}
+              >
+                {creating ? "Creating…" : "Create project →"}
+              </button>
+              {!readyToCreate && (
+                <span className="field-help">Answer one more question to finish the shape.</span>
               )}
             </div>
-          ))}
-        </div>
+          </div>
+        )}
       </div>
-    );
-  }
+    </div>
+  );
+}
 
-  return null;
+function AutonomyDial({
+  value,
+  onChange,
+  size = "md",
+}: {
+  value: ProjectAutonomy;
+  onChange: (v: ProjectAutonomy) => void;
+  size?: "sm" | "md";
+}) {
+  const options: Array<{ id: ProjectAutonomy; label: string; hint: string }> = [
+    { id: "advise", label: "Advise", hint: "Plans & reports only. No code execution." },
+    { id: "suggest", label: "Suggest", hint: "Proposes code; you approve every run." },
+    { id: "do", label: "Do", hint: "Runs code automatically. Approval only for major design decisions." },
+  ];
+  return (
+    <div className={`autonomy-dial autonomy-dial-${size}`}>
+      {options.map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          className={`autonomy-opt${value === opt.id ? " autonomy-opt-active" : ""}`}
+          onClick={() => onChange(opt.id)}
+          title={opt.hint}
+        >
+          <strong>{opt.label}</strong>
+          {size === "md" && <span>{opt.hint}</span>}
+        </button>
+      ))}
+    </div>
+  );
 }

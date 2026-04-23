@@ -5,33 +5,41 @@ export type Viewer = {
   authenticated: boolean;
 };
 
-export type WorkspaceRecord = {
+export type ProjectMemberRole = "owner" | "admin" | "member";
+
+export type ProjectMemberRecord = {
   id: string;
-  name: string;
-  slug: string;
-  domain: string;
-  description: string;
-  institution?: string;
-  workspaceType?: "personal" | "lab";
-  memberCount: number;
-  onboardingComplete: boolean;
-  activeExperiments: number;
-  activeRuns: number;
-  alertsOpen: number;
+  projectId: string;
+  userId: string;
+  role: ProjectMemberRole;
+  email?: string;
+  fullName?: string;
+  createdAt: string;
 };
 
-export type ExperimentRecord = {
+export type ProjectInviteRecord = {
   id: string;
-  workspaceId: string;
+  projectId: string;
+  email: string;
+  role: ProjectMemberRole;
+  status: "pending" | "accepted" | "revoked" | "expired";
+  token: string;
+  createdAt: string;
+  expiresAt?: string;
+};
+
+export type ProjectSummary = {
+  id: string;
   name: string;
   slug: string;
-  description: string;
   experimentType: string;
   status: "draft" | "active" | "archived";
-  protocolSummary: string;
-  tags: string[];
-  runCount: number;
-  lastRunAt?: string;
+  description: string;
+  ownerUserId: string;
+  memberCount: number;
+  lastActivityAt: string;
+  createdAt: string;
+  metadata: Record<string, unknown>;
 };
 
 export type RunArtifact = {
@@ -47,78 +55,18 @@ export type RunArtifact = {
 
 export type RunRecord = {
   id: string;
-  workspaceId: string;
-  experimentId: string;
-  experimentName: string;
-  experimentType: string;
-  status: "queued" | "running" | "completed" | "failed";
-  source: "upload" | "live" | "legacy";
+  projectId: string;
   title: string;
-  createdAt: string;
-  instrumentName?: string;
-  ownerName?: string;
-  notes: string;
-  tags: string[];
-  params: Record<string, unknown>;
-  results: Record<string, unknown>;
-  parentRunId?: string | null;
-  comparisonGroupId?: string | null;
-  projectId?: string | null;
-  artifacts: RunArtifact[];
-  analysesCount: number;
-};
-
-export type AnalysisRecord = {
-  id: string;
-  runId: string;
-  summary: string;
-  recommendations: string[];
-  createdAt: string;
-  model?: string;
-  status: "completed" | "failed" | "queued";
-};
-
-export type ConnectorRecord = {
-  id: string;
-  workspaceId: string;
-  name: string;
-  slug: string;
-  connectorType: string;
-  status: "connected" | "attention" | "offline";
-  lastSyncedAt?: string;
-  lastError?: string;
-  linkedExperiments: string[];
-  details: string;
-};
-
-export type OnboardingSessionRecord = {
-  id: string;
-  workspaceId: string;
-  status: "draft" | "active" | "complete";
-  transcript: Array<{ role: "assistant" | "user"; content: string }>;
-  answers?: {
-    researchArea?: string;
-    experimentTypes?: string[];
-    teamRoles?: string[];
-    institutionName?: string;
-    preferredOutputStyle?: string;
-    safetyNotes?: string;
-    instruments?: string[];
-  };
-  playbook: string[];
-  suggestedTemplates: string[];
-  suggestedConnectors: string[];
-  updatedAt: string;
-};
-
-export type TemplateRecord = {
-  id: string;
-  workspaceId: string;
-  name: string;
-  source: "lab" | "ai" | "saved-project";
   description: string;
-  experimentType: string;
-  recommendedSections: string[];
+  status: "draft" | "complete" | "failed";
+  createdAt: string;
+  updatedAt: string;
+  sectionId?: string | null;
+  integrationSlug?: string | null;
+  metrics: Record<string, unknown>;
+  protocolSnapshot: Record<string, unknown>;
+  aiAnalysis?: string | null;
+  aiAnalysisStatus: "none" | "pending" | "complete" | "failed";
 };
 
 export type SectionType =
@@ -130,7 +78,8 @@ export type SectionType =
   | "results"
   | "notes"
   | "timeline"
-  | "literature";
+  | "literature"
+  | "integration";
 
 export type DataEntry = {
   id: string;
@@ -146,16 +95,9 @@ export type ProjectSectionRecord = {
   summary: string;
   items: string[];
   entries?: DataEntry[];
-};
-
-export type ProjectSessionRecord = {
-  id: string;
-  projectId: string;
-  title: string;
-  type: "setup" | "run-log" | "analysis" | "handoff";
-  status: "active" | "complete";
-  updatedAt: string;
-  summary: string;
+  integrationSlug?: string;
+  integrationCategory?: string;
+  config?: Record<string, unknown>;
 };
 
 export type AiModeRecord = {
@@ -167,9 +109,9 @@ export type AiModeRecord = {
 
 export type ProjectRecord = {
   id: string;
-  workspaceId: string;
   slug: string;
   name: string;
+  ownerUserId: string;
   objective: string;
   experimentType: string;
   status: "draft" | "active" | "archived";
@@ -180,67 +122,184 @@ export type ProjectRecord = {
   priorAttempts: string[];
   pinned: boolean;
   archived: boolean;
-  templateName?: string;
+  labTag?: string;
   aiModes: AiModeRecord[];
   sections: ProjectSectionRecord[];
-  sessions: ProjectSessionRecord[];
   nextSteps: string[];
+  members: ProjectMemberRecord[];
   updatedAt: string;
 };
 
-export type JourneyStep = {
+export type AgentStepType =
+  | "think"
+  | "propose_experiment"
+  | "write_code"
+  | "run_code"
+  | "submit_job"
+  | "analyze"
+  | "propose_iteration"
+  | "propose_section"
+  | "conclude"
+  | "user_message";
+
+export type ProjectAutonomy = "advise" | "suggest" | "do";
+
+export type SectionProposalRecord = {
   id: string;
-  key: string;
-  label: string;
-  description: string;
-  enabled: boolean;
-  required?: boolean;
-  customLabel?: string;
+  projectId: string;
+  sessionId: string | null;
+  title: string;
+  summary: string;
+  sectionType: SectionType;
+  items: string[];
+  integrationSlug?: string | null;
+  status: "pending" | "approved" | "rejected";
+  createdAt: string;
 };
 
-export type JourneyStage = {
+export type AgentSessionStatus =
+  | "idle"
+  | "running"
+  | "running_async"
+  | "awaiting_approval"
+  | "complete"
+  | "stopped"
+  | "error";
+
+export type AgentStepRecord = {
   id: string;
-  key: string;
-  label: string;
-  description: string;
-  steps: JourneyStep[];
+  sessionId: string;
+  stepNumber: number;
+  type: AgentStepType;
+  title: string | null;
+  content: string | null;
+  toolInput: Record<string, unknown> | null;
+  runId: string | null;
+  sandboxResult: {
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    success: boolean;
+  } | null;
+  approvalStatus: "auto" | "pending" | "approved" | "edited" | "skipped";
+  approvedContent: string | null;
+  approvedAt: string | null;
+  status: "pending" | "running" | "complete" | "failed";
+  createdAt: string;
 };
 
-export type JourneyConfig = {
+export type AgentSessionRecord = {
   id: string;
-  workspaceId: string;
-  stages: JourneyStage[];
+  projectId: string;
+  title: string;
+  goal: string;
+  status: AgentSessionStatus;
+  integration: string;
+  contextRunIds: string[];
+  config: Record<string, unknown>;
+  iterationCount: number;
+  maxIterations: number;
+  createdAt: string;
+  updatedAt: string;
+  steps: AgentStepRecord[];
+};
+
+// ── Memory layer ─────────────────────────────────────────────────────────────
+
+export type MemoryType =
+  | "experiment_result"
+  | "error_fix"
+  | "code_snippet"
+  | "finding"
+  | "model_checkpoint"
+  | "dataset_info";
+
+export type MemoryRecord = {
+  id: string;
+  projectId: string;
+  sessionId: string | null;
+  type: MemoryType;
+  title: string;
+  content: string;
+  data: Record<string, unknown>;
+  tags: string[];
+  importance: number;
+  createdAt: string;
+};
+
+// ── Orchestrator ──────────────────────────────────────────────────────────────
+
+export type OrchestratorStatus =
+  | "planning"
+  | "awaiting_decomposition_approval"
+  | "awaiting_spawn_approval"
+  | "running"
+  | "paused"
+  | "complete"
+  | "error";
+
+export type ResearchQuestion = {
+  id: string;
+  question: string;
+  status: "pending" | "running" | "complete" | "skipped";
+  dependsOn?: string[];
+  role?: "data_prep" | "training" | "eval" | "analysis";
+  integration?: "vercel-sandbox" | "modal";
+  sessionId?: string;
+  summary?: string;
+  inputs?: Record<string, unknown>;
+  outputs?: Record<string, unknown>;
+};
+
+export type OrchestratorSessionRecord = {
+  id: string;
+  projectId: string;
+  title: string;
+  researchAgenda: string;
+  status: OrchestratorStatus;
+  researchQuestions: ResearchQuestion[];
+  synthesis: string;
+  config: Record<string, unknown>;
+  createdAt: string;
   updatedAt: string;
 };
 
-export type BillingSnapshot = {
-  strategy: string;
-  allowanceLabel: string;
-  note: string;
-  plans: Array<{
-    name: string;
-    audience: string;
-    limit: string;
-  }>;
-  usageByFeature: Array<{
-    feature: string;
-    usage: string;
-    spendShare: string;
-  }>;
+// ── Async GPU jobs ────────────────────────────────────────────────────────────
+
+export type AgentJobStatus =
+  | "pending"
+  | "submitted"
+  | "running"
+  | "complete"
+  | "failed"
+  | "cancelled";
+
+export type AgentJobRecord = {
+  id: string;
+  sessionId: string;
+  stepId: string;
+  integration: string;
+  externalJobId: string | null;
+  status: AgentJobStatus;
+  code: string;
+  packages: string[];
+  config: Record<string, unknown>;
+  stdout: string | null;
+  stderr: string | null;
+  exitCode: number | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
 };
 
-export type WorkspaceSnapshot = {
-  mode: "legacy" | "supabase";
-  authRequired: boolean;
-  viewer: Viewer;
-  workspace: WorkspaceRecord;
-  experiments: ExperimentRecord[];
-  runs: RunRecord[];
-  analyses: AnalysisRecord[];
-  connectors: ConnectorRecord[];
-  onboardingSessions: OnboardingSessionRecord[];
-  templates: TemplateRecord[];
-  projects: ProjectRecord[];
-  billing: BillingSnapshot;
-  journeyConfig: JourneyConfig;
+// ── User credentials ──────────────────────────────────────────────────────────
+
+export type UserCredentialRecord = {
+  id: string;
+  userId: string;
+  provider: string;
+  label: string;
+  config: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
 };

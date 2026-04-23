@@ -1,7 +1,8 @@
 import OpenAI from "openai";
 
 import { env, hasOpenAiConfig } from "@/lib/env";
-import type { ProjectRecord, RunRecord } from "@/lib/labframe/types";
+import { getSuggestedIntegrationSlugs } from "@/lib/labframe/integrations";
+import type { ProjectRecord } from "@/lib/labframe/types";
 
 type OnboardingResult = {
   assistantMessage: string;
@@ -33,6 +34,7 @@ type ProjectGenerationResult = {
     | "nextSteps"
   > & {
     activityLabel: string;
+    suggestedIntegrationSlugs: string[];
   };
 };
 
@@ -138,6 +140,18 @@ export async function generateProjectWorkspace(input: {
   workspaceContext?: string;
 }): Promise<ProjectGenerationResult> {
   const client = createClient();
+  const suggestedIntegrationSlugs = getSuggestedIntegrationSlugs({
+    workspaceContext: input.workspaceContext,
+    experimentType: input.systemSample,
+    intakeAnswers: {
+      goal: input.goal,
+      systemSample: input.systemSample,
+      stage: input.stage,
+      constraints: input.constraints,
+      priorAttempts: input.priorAttempts,
+      success: input.success,
+    },
+  });
 
   const SECTION_TYPES_DESC = `Available sectionTypes: objective, data-log, analysis, protocol, corpus, results, notes, timeline, literature.
 - objective: goals, success criteria, constraints
@@ -225,6 +239,7 @@ export async function generateProjectWorkspace(input: {
         objective: input.goal,
         experimentType,
         activityLabel,
+        suggestedIntegrationSlugs,
         stage: input.stage,
         successDefinition: input.success,
         constraints: input.constraints.split(/\n|,/).map((item) => item.trim()).filter(Boolean),
@@ -276,7 +291,16 @@ Choose section types that match this lab's actual workflow. For data-heavy proje
   });
 
   try {
-    return JSON.parse(response.output_text) as ProjectGenerationResult;
+    const parsed = JSON.parse(response.output_text) as ProjectGenerationResult;
+    return {
+      project: {
+        ...parsed.project,
+        suggestedIntegrationSlugs:
+          parsed.project.suggestedIntegrationSlugs?.length
+            ? parsed.project.suggestedIntegrationSlugs
+            : suggestedIntegrationSlugs,
+      },
+    };
   } catch {
     return {
       project: {
@@ -284,6 +308,7 @@ Choose section types that match this lab's actual workflow. For data-heavy proje
         objective: input.goal,
         experimentType: "Research project",
         activityLabel: "experiment",
+        suggestedIntegrationSlugs,
         stage: input.stage,
         successDefinition: input.success,
         constraints: input.constraints.split(/\n|,/).map((item) => item.trim()).filter(Boolean),
@@ -304,192 +329,6 @@ Choose section types that match this lab's actual workflow. For data-heavy proje
   }
 }
 
-export async function generateCrossRunAnalysis(input: {
-  runs: RunRecord[];
-  question: string;
-}): Promise<{ summary: string; recommendations: string[]; model: string }> {
-  const client = createClient();
-
-  if (!client) {
-    return {
-      summary: `Comparing ${input.runs.length} runs across ${[...new Set(input.runs.map((r) => r.experimentType))].join(", ")}. Key differences visible in parameters and artifact counts. ${input.question ? `You asked: ${input.question}` : ""}`,
-      recommendations: [
-        "Align parameter schemas across runs before deeper comparison.",
-        "Tag runs consistently so future filters surface the right cohort.",
-        "Promote diverging parameters into the experiment template."
-      ],
-      model: "heuristic-fallback"
-    };
-  }
-
-  const runSummaries = input.runs.map((run, idx) => ({
-    index: idx + 1,
-    id: run.id,
-    title: run.title,
-    experimentName: run.experimentName,
-    experimentType: run.experimentType,
-    createdAt: run.createdAt,
-    instrumentName: run.instrumentName,
-    notes: run.notes,
-    tags: run.tags,
-    params: run.params,
-    results: run.results,
-    artifactCount: run.artifacts.length,
-    artifacts: run.artifacts.map((a) => ({ label: a.label, kind: a.kind, path: a.path, sizeBytes: (a as { sizeBytes?: number }).sizeBytes }))
-  }));
-
-  const response = await client.responses.create({
-    model: env.openAiModel,
-    input: [
-      {
-        role: "system",
-        content: [
-          {
-            type: "input_text",
-            text: "You are Labframe's cross-run comparison engine. You are given multiple experiment runs and a comparison question. Identify what changed between the runs — parameters, results, artifacts, instruments, notes. Be specific about numerical differences. Return strict JSON with keys summary (3-5 sentences covering what changed and what it means) and recommendations (array of 3-5 actionable next steps based on the differences)."
-          }
-        ]
-      },
-      {
-        role: "user",
-        content: [
-          {
-            type: "input_text",
-            text: JSON.stringify({ question: input.question, runs: runSummaries }, null, 2)
-          }
-        ]
-      }
-    ]
-  });
-
-  try {
-    const parsed = JSON.parse(response.output_text) as { summary: string; recommendations: string[] };
-    return { summary: parsed.summary, recommendations: parsed.recommendations, model: env.openAiModel };
-  } catch {
-    return {
-      summary: response.output_text,
-      recommendations: [
-        "Review parameter divergence between the selected runs.",
-        "Check if instrument differences explain the result delta.",
-        "Store a written comparison note so the team inherits the context."
-      ],
-      model: env.openAiModel
-    };
-  }
-}
-
-export async function generateSessionMessage(input: {
-  projectContext: string;
-  transcript: Array<{ role: "assistant" | "user"; content: string }>;
-  userMessage: string;
-}): Promise<string> {
-  const client = createClient();
-
-  if (!client) {
-    return `Got it. Based on the project context, here's my take: ${input.userMessage.length > 60 ? "that's a nuanced question worth unpacking in detail once you connect an AI key." : "I'd look at the controls first and compare against your baseline run."}`;
-  }
-
-  const response = await client.chat.completions.create({
-    model: env.openAiModel,
-    messages: [
-      {
-        role: "system",
-        content: `You are an AI lab copilot embedded inside a research project workspace. You have full context on the project including its sections, goals, and all logged experiment runs. When the user asks about specific runs or experiments, refer to them by name and ID from the context. Be concise and practical — this is a working session, not a lecture. Use markdown sparingly.\n\nProject context:\n${input.projectContext}`,
-      },
-      ...input.transcript.map((m) => ({ role: m.role, content: m.content })),
-      { role: "user", content: input.userMessage },
-    ],
-  });
-
-  return response.choices[0]?.message?.content ?? "";
-}
-
-export async function generateRunAnalysis(input: {
-  run: RunRecord;
-  question: string;
-}): Promise<{ summary: string; recommendations: string[]; model: string }> {
-  const client = createClient();
-
-  if (!client) {
-    return {
-      summary: `This ${input.run.experimentType} run contains ${input.run.artifacts.length} artifact(s), ${Object.keys(input.run.params).length} parameter field(s), and ${Object.keys(input.run.results).length} stored result field(s). ${input.question ? `You asked: ${input.question}` : "Use a focused question to get a deeper summary."}`,
-      recommendations: [
-        "Attach a comparison run to identify drift or regression.",
-        "Promote the important parameters into an experiment template.",
-        "Store a written takeaway so future runs inherit the same context."
-      ],
-      model: "heuristic-fallback"
-    };
-  }
-
-  const response = await client.responses.create({
-    model: env.openAiModel,
-    input: [
-      {
-        role: "system",
-        content: [
-          {
-            type: "input_text",
-            text:
-              "You are Labframe's scientific analysis copilot. Produce a concise structured JSON object with keys summary and recommendations. The summary should be 2-4 sentences. Recommendations should be an array of 3 short, actionable next steps."
-          }
-        ]
-      },
-      {
-        role: "user",
-        content: [
-          {
-            type: "input_text",
-            text: JSON.stringify(
-              {
-                question: input.question,
-                run: {
-                  id: input.run.id,
-                  title: input.run.title,
-                  experimentName: input.run.experimentName,
-                  experimentType: input.run.experimentType,
-                  notes: input.run.notes,
-                  tags: input.run.tags,
-                  params: input.run.params,
-                  results: input.run.results,
-                  artifacts: input.run.artifacts.map((artifact) => ({
-                    label: artifact.label,
-                    kind: artifact.kind,
-                    path: artifact.path
-                  }))
-                }
-              },
-              null,
-              2
-            )
-          }
-        ]
-      }
-    ]
-  });
-
-  try {
-    const parsed = JSON.parse(response.output_text) as {
-      summary: string;
-      recommendations: string[];
-    };
-    return {
-      summary: parsed.summary,
-      recommendations: parsed.recommendations,
-      model: env.openAiModel
-    };
-  } catch {
-    return {
-      summary: response.output_text,
-      recommendations: [
-        "Capture a comparison run with the same template.",
-        "Attach more context on the instrument setup.",
-        "Save the analysis into the run history for the team."
-      ],
-      model: env.openAiModel
-    };
-  }
-}
 
 export async function analyzeExperimentRun(input: {
   projectName: string;
@@ -498,6 +337,8 @@ export async function analyzeExperimentRun(input: {
   description: string;
   fileNames: string[];
   fileSizes: number[];
+  metrics?: Record<string, unknown>;
+  integrationSlug?: string;
   workspaceContext?: string;
 }): Promise<{ analysis: string; model: string }> {
   const client = createClient();
@@ -520,11 +361,11 @@ export async function analyzeExperimentRun(input: {
     input: [
       {
         role: "system",
-        content: [{ type: "input_text", text: `You are an AI research analyst. Analyze this ${input.activityLabel} entry and provide a concise scientific analysis. Be specific and actionable. Reply in plain text (2-4 paragraphs).${input.workspaceContext ? `\n\nLab context: ${input.workspaceContext}` : ""}` }],
+        content: [{ type: "input_text", text: `You are an AI research analyst. Analyze this ${input.activityLabel} entry and provide a concise scientific analysis. Be specific and actionable. Reply in plain text (2-4 paragraphs).${input.integrationSlug ? `\n\nTool context: ${input.integrationSlug}` : ""}${input.workspaceContext ? `\n\nLab context: ${input.workspaceContext}` : ""}` }],
       },
       {
         role: "user",
-        content: [{ type: "input_text", text: JSON.stringify({ project: input.projectName, activityLabel: input.activityLabel, runTitle: input.runTitle, description: input.description, attachedFiles: fileInfo }, null, 2) }],
+        content: [{ type: "input_text", text: JSON.stringify({ project: input.projectName, activityLabel: input.activityLabel, runTitle: input.runTitle, description: input.description, metrics: input.metrics ?? {}, attachedFiles: fileInfo }, null, 2) }],
       },
     ],
   });

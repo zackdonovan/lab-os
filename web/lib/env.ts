@@ -13,7 +13,16 @@ const values = {
   hubServiceUrl: process.env.HUB_SERVICE_URL ?? "http://127.0.0.1:8002",
   allowSelfServeWorkspace:
     (process.env.LABFRAME_ALLOW_SELF_SERVE_WORKSPACE ?? "true").toLowerCase() !==
-    "false"
+    "false",
+  modalSubmitUrl: process.env.MODAL_SUBMIT_URL ?? "",
+  modalPollUrl: process.env.MODAL_POLL_URL ?? "",
+  modalCancelUrl: process.env.MODAL_CANCEL_URL ?? "",
+  cronSecret: process.env.CRON_SECRET ?? "",
+  githubAppId: process.env.GITHUB_APP_ID ?? "",
+  githubClientId: process.env.GITHUB_CLIENT_ID ?? "",
+  githubClientSecret: process.env.GITHUB_CLIENT_SECRET ?? "",
+  githubAppPrivateKey: process.env.GITHUB_APP_PRIVATE_KEY ?? "",
+  encryptionKey: process.env.LABFRAME_ENCRYPTION_KEY ?? "",
 };
 
 export const env = values;

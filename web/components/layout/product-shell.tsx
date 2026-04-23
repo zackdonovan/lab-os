@@ -2,26 +2,19 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import type { Viewer, WorkspaceRecord } from "@/lib/labframe/types";
+import type { Viewer } from "@/lib/labframe/types";
 
 type ProductShellProps = {
   viewer: Viewer;
-  workspace: WorkspaceRecord;
-  mode: "legacy" | "supabase";
   children: ReactNode;
 };
 
 const navItems = [
   { href: "/app", label: "Projects" },
   { href: "/app/projects/new", label: "New project" },
-  { href: "/settings", label: "Settings" },
 ] as const;
 
-export function ProductShell({
-  viewer,
-  workspace,
-  children
-}: ProductShellProps) {
+export function ProductShell({ viewer, children }: ProductShellProps) {
   return (
     <div className="product-shell">
       <aside className="product-sidebar">
@@ -33,11 +26,13 @@ export function ProductShell({
           </div>
         </Link>
 
-        <div className="workspace-card">
-          <span className="sidebar-label">Workspace</span>
-          <h1>{workspace.name}</h1>
-          <p>{workspace.domain ?? "Personal workspace"}</p>
-        </div>
+        {viewer.authenticated && (
+          <div className="workspace-card">
+            <span className="sidebar-label">Signed in as</span>
+            <h1>{viewer.name ?? viewer.email ?? "Researcher"}</h1>
+            <p>{viewer.email ?? ""}</p>
+          </div>
+        )}
 
         <nav className="product-nav" aria-label="Product navigation">
           {navItems.map((item) => (

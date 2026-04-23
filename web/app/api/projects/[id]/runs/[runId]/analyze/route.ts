@@ -20,7 +20,7 @@ export async function POST(
   // Load run + files
   const { data: run } = await admin
     .from("experiment_runs")
-    .select("title, description, status")
+    .select("title, description, status, metrics, integration_slug")
     .eq("id", runId)
     .single();
 
@@ -50,6 +50,8 @@ export async function POST(
     description: run.description as string,
     fileNames: (files ?? []).map(f => f.filename as string),
     fileSizes: (files ?? []).map(f => (f.file_size as number) ?? 0),
+    metrics: (run.metrics as Record<string, unknown>) ?? {},
+    integrationSlug: (run.integration_slug as string | null) ?? undefined,
     workspaceContext: body.workspaceContext,
   });
 
