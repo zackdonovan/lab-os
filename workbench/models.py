@@ -27,6 +27,7 @@ class Run:
         parent_run_id: Optional[str] = None,
         comparison_group_id: Optional[str] = None,
         results: Optional[Dict[str, Any]] = None,
+        project_id: Optional[str] = None,
     ):
         self.run_id = run_id or str(uuid.uuid4())
         self.timestamp = timestamp or datetime.now().timestamp()
@@ -40,7 +41,7 @@ class Run:
         self.analysis_version = analysis_version
         self.parent_run_id = parent_run_id
         self.comparison_group_id = comparison_group_id
-        self.project_id = None  # Will be added via setter for backward compatibility
+        self.project_id = project_id
         self.results = results or {}
     
     def to_dict(self) -> Dict[str, Any]:
