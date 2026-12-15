@@ -15,7 +15,7 @@ what model, script, or person is driving.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Any
 
 
@@ -133,8 +133,32 @@ class Instrument(ABC):
         pass
 
     # --- shared behaviour ----------------------------------------------------------
-    def setting(self, name: str) -> Setting:
+    def envelope_settings(self) -> list[Setting]:
+        """The settings with any envelope overrides from the bench config applied.
+
+        A lab tightens a driver's envelope in config (``envelope:`` under an
+        instrument) to encode what it knows about the device under test.
+        """
+        overrides = getattr(self, "envelope_overrides", None) or {}
+        out = []
         for s in self.settings():
+            o = overrides.get(s.name)
+            out.append(replace(s, **o) if o else s)
+        return out
+
+    def set_envelope_overrides(self, overrides: dict[str, dict[str, Any]]) -> None:
+        names = {s.name for s in self.settings()}
+        allowed = {f.name for f in fields(Setting)} - {"name", "unit"}
+        for setting, o in overrides.items():
+            if setting not in names:
+                raise KeyError(f"{self.name}: envelope override for unknown setting {setting!r}")
+            bad = set(o) - allowed
+            if bad:
+                raise ValueError(f"{self.name}.{setting}: unknown envelope fields {sorted(bad)}")
+        self.envelope_overrides = {k: dict(v) for k, v in overrides.items()}
+
+    def setting(self, name: str) -> Setting:
+        for s in self.envelope_settings():
             if s.name == name:
                 return s
         known = ", ".join(s.name for s in self.settings()) or "none"
@@ -150,7 +174,7 @@ class Instrument(ABC):
             model=self.model,
             description=self.description,
             channels=self.channels(),
-            settings=self.settings(),
+            settings=self.envelope_settings(),
             simulated=self.simulated,
         )
 

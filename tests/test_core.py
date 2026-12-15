@@ -345,3 +345,28 @@ def test_agents_cannot_approve_or_reset(bench):
     with pytest.raises(PermissionError):
         bench.deny(exc.value.approval.id, by="script")
     bench.approve(exc.value.approval.id, by="human:zack")
+
+
+def test_request_approval_ahead_of_time(bench):
+    assert bench.request_approval("smu", "voltage_v", 0.5, actor="agent:x")["status"] == "not_needed"
+    with pytest.raises(ApprovalRequired) as exc:
+        bench.request_approval("smu", "voltage_v", 0.9, actor="agent:x", reason="sweep plan")
+    assert bench.instrument("smu").current_settings()["voltage_v"] == 0.0  # nothing applied
+    bench.approve(exc.value.approval.id, by="human:zack")
+    assert bench.request_approval("smu", "voltage_v", 0.9, actor="agent:x")["status"] == "approved"
+    with pytest.raises(SafetyError):
+        bench.request_approval("smu", "voltage_v", 1.5, actor="agent:x")
+
+
+def test_config_envelope_override_tightens(tmp_path):
+    from labframe.bench import default_sim_config
+
+    cfg = default_sim_config()
+    cfg["instruments"]["smu"]["envelope"] = {"compliance_a": {"maximum": 0.03}}
+    b = Bench.from_config(cfg, store=tmp_path)
+    with pytest.raises(SafetyError):
+        b.set("smu", "compliance_a", 0.05)
+    assert b.describe("smu")["settings"][1]["maximum"] == 0.03
+    cfg["instruments"]["smu"]["envelope"] = {"compliance_a": {"bogus": 1}}
+    with pytest.raises(ValueError):
+        Bench.from_config(cfg, store=tmp_path / "2")

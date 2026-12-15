@@ -19,24 +19,23 @@ run's history hasn't been edited after the fact.
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import os
 import secrets
+import socket
 import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from labframe.ledger import GENESIS, Ledger, canonical
+
 SCHEMA_VERSION = "2"
-GENESIS = "0" * 64
 
-RUN_STATUSES = ("running", "completed", "flagged", "failed", "aborted")
+RUN_STATUSES = ("running", "completed", "flagged", "failed", "aborted", "interrupted")
 
-
-def _canonical(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+__all__ = ["GENESIS", "Run", "RunNotFound", "RunStore", "canonical", "compare_runs", "new_run_id"]
 
 
 def new_run_id(now: float | None = None) -> str:
@@ -62,6 +61,7 @@ class Run:
     protocols: list[dict[str, Any]] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     alerts: int = 0
+    owner: dict[str, Any] = field(default_factory=dict)
     schema_version: str = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -140,6 +140,7 @@ class RunStore:
             parent_run_id=parent_run_id,
             rerun_of=rerun_of,
             bench=dict(bench or {}),
+            owner={"host": socket.gethostname(), "pid": os.getpid()},
         )
         d = self.run_dir(run.run_id)
         (d / "data").mkdir(parents=True, exist_ok=False)
@@ -186,20 +187,29 @@ class RunStore:
         runs.sort(key=lambda r: r.created_at, reverse=True)
         return runs
 
-    # --- ledger --------------------------------------------------------------------
-    def _ledger_path(self, run_id: str) -> Path:
-        return self.run_dir(run_id) / "ledger.ndjson"
+    def recover_interrupted(self) -> list[str]:
+        """Mark runs left 'running' by a process that no longer exists as 'interrupted'.
 
-    def _last_event(self, run_id: str) -> dict[str, Any] | None:
-        path = self._ledger_path(run_id)
-        if not path.exists():
-            return None
-        last = None
-        with path.open() as f:
-            for line in f:
-                if line.strip():
-                    last = line
-        return json.loads(last) if last else None
+        A crash mid-run must not leave a run that looks live forever. Only runs
+        owned by a dead process on this host are touched.
+        """
+        recovered = []
+        host = socket.gethostname()
+        for run in self.list():
+            if run.status != "running" or run.owner.get("host") != host:
+                continue
+            pid = run.owner.get("pid")
+            if pid == os.getpid() or (pid and _pid_alive(pid)):
+                continue
+            run.status = "interrupted"
+            self.save(run)
+            self.append_event(run.run_id, "run.interrupted", {"owner": run.owner, "reason": "owning process exited without ending the run"})
+            recovered.append(run.run_id)
+        return recovered
+
+    # --- ledger --------------------------------------------------------------------
+    def ledger(self, run_id: str) -> Ledger:
+        return Ledger(self.run_dir(run_id) / "ledger.ndjson")
 
     def append_event(
         self,
@@ -210,49 +220,24 @@ class RunStore:
         actor: str = "system",
         ts: float | None = None,
     ) -> dict[str, Any]:
-        prev = self._last_event(run_id)
-        event = {
-            "seq": (prev["seq"] + 1) if prev else 0,
-            "ts": ts if ts is not None else time.time(),
-            "type": type,
-            "actor": actor,
-            "data": data or {},
-            "prev": prev["hash"] if prev else GENESIS,
-        }
-        event["hash"] = hashlib.sha256(_canonical(event).encode()).hexdigest()
-        with self._ledger_path(run_id).open("a") as f:
-            f.write(_canonical(event) + "\n")
-        return event
+        return self.ledger(run_id).append(type, data, actor=actor, ts=ts)
 
     def events(self, run_id: str, type_prefix: str | None = None) -> list[dict[str, Any]]:
-        path = self._ledger_path(self.resolve(run_id))
-        if not path.exists():
-            return []
-        out = []
-        with path.open() as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                e = json.loads(line)
-                if type_prefix is None or e["type"].startswith(type_prefix):
-                    out.append(e)
-        return out
+        return self.ledger(self.resolve(run_id)).events(type_prefix)
 
     def verify(self, run_id: str) -> dict[str, Any]:
-        """Check the hash chain. Returns ``{"ok": bool, "events": n, "error": ...}``."""
-        events = self.events(run_id)
-        prev_hash = GENESIS
-        for i, e in enumerate(events):
-            body = {k: e[k] for k in ("seq", "ts", "type", "actor", "data", "prev")}
-            digest = hashlib.sha256(_canonical(body).encode()).hexdigest()
-            if e["seq"] != i:
-                return {"ok": False, "events": len(events), "error": f"event {i} has seq {e['seq']}"}
-            if e["prev"] != prev_hash:
-                return {"ok": False, "events": len(events), "error": f"event {i} does not link to event {i - 1}"}
-            if digest != e["hash"]:
-                return {"ok": False, "events": len(events), "error": f"event {i} was modified after it was written"}
-            prev_hash = e["hash"]
-        return {"ok": True, "events": len(events), "head": prev_hash, "error": None}
+        """Check the hash chain (and the signature, if the run was signed)."""
+        run_id = self.resolve(run_id)
+        result = self.ledger(run_id).verify()
+        sig_path = self.run_dir(run_id) / "signature.json"
+        if sig_path.exists():
+            from labframe.signing import verify_run_signature
+
+            result["signature"] = verify_run_signature(self, run_id)
+            if not result["signature"]["valid"]:
+                result["ok"] = False
+                result["error"] = result["error"] or f"signature: {result['signature']['error']}"
+        return result
 
     # --- telemetry and data ----------------------------------------------------------
     def append_telemetry(self, run_id: str, record: dict[str, Any]) -> None:
@@ -313,6 +298,18 @@ class RunStore:
                     parsed[k] = v
             out.append(parsed)
         return out
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def compare_runs(a: Run, b: Run) -> dict[str, Any]:

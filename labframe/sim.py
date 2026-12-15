@@ -78,7 +78,8 @@ class SimInstrument(Instrument):
     def inject_fault(self, kind: str, **params: Any) -> Fault:
         if kind not in self.fault_kinds:
             raise ValueError(f"{self.name} supports faults {list(self.fault_kinds)}, not {kind!r}")
-        fault = Fault(kind=kind, start=self.clock.now(), params=params)
+        delay = float(params.pop("delay_s", 0.0))
+        fault = Fault(kind=kind, start=self.clock.now() + delay, params=params)
         self.faults.append(fault)
         return fault
 
@@ -91,8 +92,9 @@ class SimInstrument(Instrument):
             self.apply(setting, value)
 
     def _fault(self, kind: str) -> Fault | None:
+        now = self.clock.now()
         for f in self.faults:
-            if f.kind == kind:
+            if f.kind == kind and now >= f.start:  # faults can be scheduled for later (delay_s)
                 return f
         return None
 

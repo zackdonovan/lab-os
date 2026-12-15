@@ -63,6 +63,7 @@ class StreamAnalyzer:
         outlier_min_samples: int = 4,
         stuck_samples: int = 8,
         ignore_metrics: tuple[str, ...] = ("in_compliance",),
+        outlier_rearm: int = 5,
     ):
         self.rules = list(rules or [])
         self.outlier_k = outlier_k
@@ -73,6 +74,8 @@ class StreamAnalyzer:
         self._last_change: dict[str, float] = {}
         self._streak: dict[int, int] = defaultdict(int)
         self._active: set[tuple[Any, ...]] = set()
+        self._quiet: dict[tuple[Any, ...], int] = defaultdict(int)
+        self.outlier_rearm = outlier_rearm
 
     def setting_changed(self, device: str, ts: float) -> None:
         self._last_change[device] = ts
@@ -129,8 +132,17 @@ class StreamAnalyzer:
         mad = statistics.median(abs(x - med) for x in window) * 1.4826
         scale = max(mad, 1e-6 * abs(med), 1e-15)
         score = abs(value - med) / scale
+        key = ("outlier", device, metric)
         if score < self.outlier_k:
+            # re-arm after a run of normal readings, so one episode gives one alert, not a flood
+            self._quiet[key] += 1
+            if self._quiet[key] >= self.outlier_rearm:
+                self._active.discard(key)
             return []
+        self._quiet[key] = 0
+        if key in self._active:
+            return []
+        self._active.add(key)
         return [
             {
                 "type": "outlier",

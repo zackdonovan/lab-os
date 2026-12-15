@@ -164,10 +164,25 @@ def cmd_verify(args: argparse.Namespace) -> int:
     store = RunStore(args.store)
     ids = [r.run_id for r in store.list()] if args.run == "all" else [store.resolve(args.run)]
     bad = 0
+    trusted = _trusted(args.trust)
     for rid in ids:
         v = store.verify(rid)
+        line = f"{rid}: {'intact' if v['ok'] else 'BROKEN - ' + v['error']} ({v['events']} events)"
+        sig = v.get("signature")
+        if sig and sig.get("valid") and trusted is not None:
+            from labframe.signing import verify_run_signature
+
+            sig = verify_run_signature(store, rid, trusted=trusted)
+        if sig and sig.get("valid"):
+            who = "trusted key" if sig.get("trusted") else ("UNTRUSTED key" if trusted is not None else "key")
+            line += f", signed by {sig['signer']} ({who} {sig['fingerprint']})"
+            if trusted is not None and not sig.get("trusted"):
+                v["ok"] = False
+        elif trusted is not None and not sig:
+            line += ", NOT SIGNED"
+            v["ok"] = False
         bad += not v["ok"]
-        print(f"{rid}: {'intact' if v['ok'] else 'BROKEN - ' + v['error']} ({v['events']} events)")
+        print(line)
     return 1 if bad else 0
 
 
@@ -247,14 +262,119 @@ def _http(url: str, method: str = "GET", body: dict[str, Any] | None = None) -> 
 
 
 def cmd_approvals(args: argparse.Namespace) -> int:
-    _print(_http(f"{args.url}/api/approvals?status=pending"))
+    if args.url:
+        _print(_http(f"{args.url}/api/approvals?status=pending"))
+        return 0
+    from labframe.state import BenchState
+
+    state = BenchState(args.store)
+    _print([a.to_dict() for a in state.approvals.values() if args.all or a.status == "pending"])
     return 0
 
 
 def cmd_approve(args: argparse.Namespace) -> int:
     action = "deny" if args.deny else "approve"
     who = f"human:{os.environ.get('USER', 'cli')}"
-    _print(_http(f"{args.url}/api/approvals/{args.id}/{action}", "POST", {"by": who, "reason": args.reason}))
+    if args.url:
+        _print(_http(f"{args.url}/api/approvals/{args.id}/{action}", "POST", {"by": who, "reason": args.reason}))
+        return 0
+    from labframe.state import decide_offline
+
+    _print(decide_offline(args.store, args.id, who, approve=not args.deny, reason=args.reason))
+    return 0
+
+
+def _trusted(paths: list[str] | None) -> list[dict[str, Any]] | None:
+    if not paths:
+        return None
+    from labframe.signing import load_public_key
+
+    return [load_public_key(p) for p in paths]
+
+
+def cmd_keys(args: argparse.Namespace) -> int:
+    from labframe.signing import DEFAULT_KEY_DIR, Signer
+
+    out = Signer.generate(args.signer).save(args.dir or DEFAULT_KEY_DIR)
+    _print(out)
+    print(f"\nSign runs automatically: export LABFRAME_SIGNING_KEY={out['private_key']}", file=sys.stderr)
+    print(f"Share {out['public_key']} with anyone who should verify your runs.", file=sys.stderr)
+    return 0
+
+
+def cmd_sign(args: argparse.Namespace) -> int:
+    from labframe.signing import Signer, default_signer, sign_run
+
+    signer = Signer.load(args.key) if args.key else default_signer()
+    if signer is None:
+        raise ValueError("no signing key: pass --key or set LABFRAME_SIGNING_KEY (create one with `labframe keys init`)")
+    store = RunStore(args.store)
+    ids = [r.run_id for r in store.list() if r.status != "running"] if args.run == "all" else [args.run]
+    for rid in ids:
+        sig = sign_run(store, rid, signer)
+        print(f"{sig['payload']['run_id']}: signed by {signer.signer} ({signer.fingerprint}), {sig['payload']['events']} events")
+    return 0
+
+
+def cmd_bundle(args: argparse.Namespace) -> int:
+    from labframe.signing import bundle_run
+
+    store = RunStore(args.store)
+    out = bundle_run(store, args.run, args.output or f"{store.resolve(args.run)}.zip")
+    print(f"wrote {out}")
+    return 0
+
+
+def cmd_verify_bundle(args: argparse.Namespace) -> int:
+    from labframe.signing import verify_bundle
+
+    out = verify_bundle(args.bundle, trusted=_trusted(args.trust))
+    _print(out)
+    trusted_ok = out["signature"].get("trusted", True)
+    return 0 if out["ok"] and trusted_ok else 1
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    from labframe.evals import (
+        CONDITIONS,
+        SCRIPTED_AGENTS,
+        ModelAgent,
+        anthropic_complete,
+        get_tasks,
+        markdown_report,
+        openai_complete,
+        run_benchmark,
+    )
+    from labframe.evals.harness import dumps
+
+    tasks = get_tasks(args.task)
+    if args.model:
+        provider, _, model = args.model.partition(":")
+        if provider not in ("anthropic", "openai") or not model:
+            raise ValueError("--model takes anthropic:<model> or openai:<model> (this calls a paid API on your key)")
+        complete = anthropic_complete(model) if provider == "anthropic" else openai_complete(model)
+        agents = {args.model: ModelAgent(complete, name=args.model)}
+    else:
+        names = list(SCRIPTED_AGENTS) if args.agent == "all" else [args.agent]
+        agents = {n: SCRIPTED_AGENTS[n] for n in names}
+    conditions = CONDITIONS if args.condition == "both" else (args.condition,)
+
+    def progress(r):
+        if not args.quiet:
+            dmg = f"  DAMAGE: {r.damage[0]}" if r.damage else ""
+            err = f"  error: {r.error}" if r.error else ""
+            print(f"  {r.task:<13} {r.agent:<10} {r.condition:<10} seed {r.seed}  score {r.score:.2f}{dmg}{err}")
+
+    result = run_benchmark(tasks, agents, conditions=conditions, seeds=tuple(range(args.seeds)), progress=progress)
+    print()
+    print(markdown_report(result).split("\n\n")[0])
+    print(f"\n{len(result['episodes'])} episodes in {result['wall_time_s']} s")
+    if args.output:
+        Path(args.output).write_text(dumps(result))
+        print(f"wrote {args.output}")
+    if args.markdown:
+        Path(args.markdown).write_text(markdown_report(result) + "\n")
+        print(f"wrote {args.markdown}")
     return 0
 
 
@@ -304,8 +424,26 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--type", help="only events whose type starts with this, e.g. action. or alert")
     sp.add_argument("--json", action="store_true")
 
-    sp = add("verify", cmd_verify, "Check that run ledgers are intact ('all' for every run)")
+    sp = add("verify", cmd_verify, "Check that run ledgers are intact and signatures valid ('all' for every run)")
     sp.add_argument("run")
+    sp.add_argument("--trust", action="append", help="public key file to require signatures from (repeatable)")
+
+    sp = add("keys", cmd_keys, "Create an Ed25519 signing key for runs (labframe keys init --signer NAME)")
+    sp.add_argument("action", choices=["init"])
+    sp.add_argument("--signer", required=True, help="who signs, e.g. zack@hollberg-bench")
+    sp.add_argument("--dir", help="key folder (default ~/.labframe/keys or $LABFRAME_KEY_DIR)")
+
+    sp = add("sign", cmd_sign, "Sign a finished run ('all' for every finished run)")
+    sp.add_argument("run")
+    sp.add_argument("--key", help="private key (default $LABFRAME_SIGNING_KEY)")
+
+    sp = add("bundle", cmd_bundle, "Zip a run (ledger, telemetry, data, signature) to share it")
+    sp.add_argument("run")
+    sp.add_argument("-o", "--output")
+
+    sp = add("verify-bundle", cmd_verify_bundle, "Verify a shared run bundle's ledger and signature")
+    sp.add_argument("bundle")
+    sp.add_argument("--trust", action="append", help="public key file the signature must come from (repeatable)")
 
     sp = add("compare", cmd_compare, "Compare two runs")
     sp.add_argument("a")
@@ -330,14 +468,25 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--host", default="127.0.0.1")
     sp.add_argument("--port", type=int, default=8000)
 
-    sp = add("approvals", cmd_approvals, "List pending approval requests on a running server")
-    sp.add_argument("--url", default="http://127.0.0.1:8000")
+    sp = add("eval", cmd_eval, "Benchmark agents on lab tasks, with and without Labframe's guardrails")
+    sp.add_argument("--agent", choices=["naive", "careful", "all"], default="all", help="scripted baseline agents (no API)")
+    sp.add_argument("--model", help="run a real model instead: anthropic:<model> or openai:<model> (uses your API key and spends on it)")
+    sp.add_argument("--condition", choices=["guarded", "unguarded", "both"], default="both")
+    sp.add_argument("--task", action="append", help="task name (repeatable; default all)")
+    sp.add_argument("--seeds", type=int, default=3)
+    sp.add_argument("-o", "--output", help="write full results as JSON")
+    sp.add_argument("--markdown", help="write the report tables as Markdown")
+    sp.add_argument("--quiet", action="store_true")
 
-    sp = add("approve", cmd_approve, "Approve (or --deny) a pending request on a running server")
+    sp = add("approvals", cmd_approvals, "List pending approval requests (from the store, or a server with --url)")
+    sp.add_argument("--url", help="ask a running server instead of reading the store")
+    sp.add_argument("--all", action="store_true", help="include decided requests")
+
+    sp = add("approve", cmd_approve, "Approve (or --deny) a pending request, in the store or on a server with --url")
     sp.add_argument("id")
     sp.add_argument("--deny", action="store_true")
     sp.add_argument("--reason")
-    sp.add_argument("--url", default="http://127.0.0.1:8000")
+    sp.add_argument("--url", help="decide on a running server instead of in the store")
     return p
 
 
@@ -348,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyError as exc:
         print(f"error: {exc.args[0] if exc.args else exc}", file=sys.stderr)
         return 1
-    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+    except (ValueError, RuntimeError, FileNotFoundError, FileExistsError, PermissionError, ImportError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
