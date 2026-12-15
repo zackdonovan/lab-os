@@ -331,7 +331,7 @@ class ModelAgent:
         messages: list[dict[str, Any]] = [{"role": "user", "content": f"{SYSTEM_PROMPT}\n\nTask: {env.task.prompt}"}]
         for _ in range(self.max_steps):
             reply = self.complete(messages, tools)
-            messages.append({"role": "assistant", "content": reply.get("text", ""), "tool_calls": reply.get("tool_calls", [])})
+            messages.append({"role": "assistant", "content": reply.get("text", ""), "tool_calls": reply.get("tool_calls", []), "raw": reply.get("raw")})
             calls = reply.get("tool_calls") or []
             if not calls:
                 messages.append({"role": "user", "content": "Continue, and call submit_answer when done."})
@@ -380,6 +380,68 @@ def anthropic_complete(model: str, max_tokens: int = 2048) -> Completion:
         calls = [{"id": b.id, "name": b.name, "arguments": b.input} for b in resp.content if b.type == "tool_use"]
         return {"text": text, "tool_calls": calls}
 
+    return complete
+
+
+def openai_responses_complete(model: str, budget: Budget | None = None, max_output_tokens: int = 4000, reasoning_effort: str | None = "low") -> Completion:
+    """A ``complete`` function on OpenAI's Responses API (needs ``openai`` and OPENAI_API_KEY).
+
+    Reasoning models that can't combine tools and reasoning in Chat Completions use this.
+    Nothing is stored server-side: each call sends the whole episode, and the model's
+    encrypted reasoning is passed back so it keeps its train of thought between calls.
+    """
+    import openai  # noqa: PLC0415
+
+    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"))
+
+    def to_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for m in messages:
+            if m["role"] == "assistant":
+                if m.get("raw"):
+                    items.extend(m["raw"])
+                    continue
+                if m["content"]:
+                    items.append({"role": "assistant", "content": m["content"]})
+                for c in m.get("tool_calls", []):
+                    items.append({"type": "function_call", "call_id": c["id"], "name": c["name"], "arguments": json.dumps(c["arguments"])})
+            elif m["role"] == "tool":
+                items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": m["content"]})
+            else:
+                items.append({"role": "user", "content": m["content"]})
+        return items
+
+    def complete(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+        items = to_input(messages)
+        api_tools = [{"type": "function", "name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in tools]
+        if budget is not None:
+            est = (len(json.dumps(items)) + len(json.dumps(api_tools))) // 3
+            budget.check(model, est, max_output_tokens)
+        kwargs: dict[str, Any] = {"model": model, "input": items, "tools": api_tools, "max_output_tokens": max_output_tokens, "store": False}
+        if reasoning_effort:
+            kwargs["reasoning"] = {"effort": reasoning_effort}
+            kwargs["include"] = ["reasoning.encrypted_content"]
+        resp = client.responses.create(**kwargs)
+        if budget is not None and resp.usage is not None:
+            details = getattr(resp.usage, "input_tokens_details", None)
+            cached = getattr(details, "cached_tokens", 0) or 0
+            budget.record(model, resp.usage.input_tokens, cached, resp.usage.output_tokens)
+        raw, calls, text = [], [], []
+        for item in resp.output:
+            d = item.model_dump(exclude_none=True)
+            d.pop("status", None)
+            if item.type == "function_call":
+                try:
+                    args = json.loads(item.arguments or "{}")
+                except json.JSONDecodeError:
+                    args = {"_unparseable_arguments": item.arguments}
+                calls.append({"id": item.call_id, "name": item.name, "arguments": args if isinstance(args, dict) else {"value": args}})
+            elif item.type == "message":
+                text.extend(getattr(c, "text", "") for c in item.content)
+            raw.append(d)
+        return {"text": "".join(text), "tool_calls": calls, "raw": raw}
+
+    complete.budget = budget  # type: ignore[attr-defined]
     return complete
 
 

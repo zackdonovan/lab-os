@@ -348,7 +348,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     from labframe.evals.harness import dumps
 
     tasks = get_tasks(args.task)
-    from labframe.evals.agents import Budget
+    from labframe.evals.agents import Budget, openai_responses_complete
 
     budget = None
     if args.model:
@@ -360,7 +360,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 raise ValueError("--model takes anthropic:<model> or openai:<model> (this calls a paid API on your key)")
             if provider == "openai":
                 budget.price(model)  # refuse models whose price we don't know before spending anything
-                complete = openai_complete(model, budget=budget)
+                complete = openai_responses_complete(model, budget=budget) if args.api == "responses" else openai_complete(model, budget=budget)
             else:
                 complete = anthropic_complete(model)
             agents[model] = ModelAgent(complete, name=model, budget=budget if provider == "openai" else None)
@@ -486,6 +486,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("eval", cmd_eval, "Benchmark agents on lab tasks, with and without Labframe's guardrails")
     sp.add_argument("--agent", choices=["naive", "careful", "all"], default="all", help="scripted baseline agents (no API)")
     sp.add_argument("--model", action="append", help="run a real model instead: openai:<model> or anthropic:<model> (repeatable; spends on your API key)")
+    sp.add_argument("--api", choices=["responses", "chat"], default="responses", help="OpenAI API to use (chat for OpenAI-compatible local servers)")
     sp.add_argument("--budget", type=float, default=1.0, help="hard cap in USD across all model calls (OpenAI models; default 1.00)")
     sp.add_argument("--condition", choices=["guarded", "unguarded", "both"], default="both")
     sp.add_argument("--task", action="append", help="task name (repeatable; default all)")
