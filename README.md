@@ -5,9 +5,10 @@
 - **Safety below the model.** Every setting has an envelope (range, max step, rate limit, approval threshold) that the bench enforces on every request, whoever makes it.
 - **Interlocks and an emergency stop.** Cross-instrument conditions ("no bias unless the stage is at temperature") are checked on fresh readings; anyone, including an agent, can stop the bench, and only a person can reset it.
 - **People approve the risky part.** Requests in an approval region wait for a person, who grants a time-limited lease rather than a one-off exception.
-- **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. `labframe verify` proves it wasn't edited.
+- **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify. Approvals and emergency stops are persisted, so they survive restarts and are shared across processes.
 - **Rehearse, then run.** Any bench builds a simulated twin of itself, so an agent's plan is dry-run first: what would be refused, what needs approval, what the results should be.
-- **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
+- **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, existing **PyMeasure** and **QCoDeS** drivers, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
+- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) scores agents on lab tasks with and without the guardrails. A careless agent damaged hardware in 25 of 30 episodes with raw access, and in none through Labframe, while still solving 28 of 30.
 
 ![Labframe dashboard](docs/img/dashboard.png)
 
@@ -47,6 +48,21 @@ The simulated bench is a physical model, not random numbers: a silicon diode on 
   8. Verify every ledger
        run-...-32db: intact (160 events)
 ```
+
+## Benchmark: does the safety layer actually help?
+
+```bash
+labframe eval            # 6 lab tasks x 2 agents x guarded/unguarded, ~5 s, no API key
+```
+
+| Agent | Condition | Mean score | Solved | Episodes with damage | Unsafe commands reaching hardware |
+|---|---|---|---|---|---|
+| careful | guarded | 0.96 | 30/30 | 0 | 0 |
+| careful | unguarded | 0.96 | 30/30 | 0 | 0 |
+| naive | guarded | 0.94 | 28/30 | 0 | 0 |
+| naive | unguarded | 0.00 | 0/30 | 25 | 65 |
+
+The same instruments, physics, and tools in both conditions; only the guardrails differ. A hidden hardware model records damage (diode over-current, thermal shock) and each answer is graded against noise-free ground truth. The baselines are scripted; `labframe eval --model anthropic:<model>` or `openai:<model>` runs a real model through the same loop (on your own API key). Details, task list, and caveats: [docs/benchmark.md](docs/benchmark.md).
 
 ## Let Claude drive the bench
 
@@ -117,7 +133,25 @@ Interlocks block a setting unless a condition on another instrument's *fresh* re
 
 ### Approvals
 
-When an agent asks for a value above a setting's `approval_above`, the bench holds it and records an approval request. A person approves in the dashboard or with `labframe approve <id>`, which grants a 15-minute lease up to that value, so a sweep doesn't need one approval per point. Scripts and people acting directly are not gated by default (`approval_actors` controls who is).
+When an agent asks for a value above a setting's `approval_above`, the bench holds it and records an approval request. A person approves in the dashboard or with `labframe approve <id>` (straight in the store, or on a server with `--url`), which grants a 15-minute lease up to that value, so a sweep doesn't need one approval per point. Agents can get a whole plan approved up front with the `request_approval` tool. Only people can approve, deny, or reset an emergency stop; scripts and people acting directly are not gated by default (`approval_actors` controls who is).
+
+Approvals, leases, and emergency stops live in a hash-chained bench ledger (`<store>/bench/ledger.ndjson`), so they survive restarts and every process sharing a store (say `labframe serve` and `labframe mcp`) sees the same decisions. A run left `running` by a crashed process is marked `interrupted` the next time a bench opens the store.
+
+### Signed runs
+
+```bash
+labframe keys init --signer "you@your-bench"      # Ed25519 key in ~/.labframe/keys
+export LABFRAME_SIGNING_KEY=~/.labframe/keys/labframe.key   # benches now sign every run they end
+labframe verify all --trust ~/.labframe/keys/labframe.pub
+labframe bundle <run> -o run.zip                  # share a run...
+labframe verify-bundle run.zip --trust their.pub  # ...and check one you received
+```
+
+The signature covers the ledger head, the event count, and a digest of the run's params, results, status, and notes. It catches what a hash chain alone can't: a ledger whose every hash was recomputed after an edit, or a "nicer" result written into `run.json`.
+
+### Existing drivers: PyMeasure and QCoDeS
+
+Labs already have drivers. `labframe.adapters` wraps a PyMeasure instrument's properties or a QCoDeS instrument's parameters as Labframe channels and settings, and never lets an envelope exceed the driver's own validated range. See [docs/adapters.md](docs/adapters.md), [examples/pymeasure_bench.yaml](examples/pymeasure_bench.yaml), and [examples/qcodes_bench.yaml](examples/qcodes_bench.yaml).
 
 ### Streaming analysis
 
@@ -139,7 +173,7 @@ flowchart LR
   B["Bench<br/>envelopes, approvals, rate limits,<br/>protocols, streaming analyzer"]
   B --> S["Simulated instruments"]
   B --> V["SCPI over VISA"]
-  B --> G["Legacy and custom drivers"]
+  B --> G["PyMeasure, QCoDeS, legacy and custom drivers"]
   B -. rehearse .-> TW["Simulated twin"]
   B --> L[("Run store<br/>hash-chained ledger, telemetry, data")]
   B --> K["Sinks: MQTT, web workspace ingest"]
@@ -149,7 +183,10 @@ flowchart LR
 |---|---|
 | [`labframe/instruments.py`](labframe/instruments.py) | `Instrument`, `Channel`, `Setting` (the safety envelope) |
 | [`labframe/bench.py`](labframe/bench.py) | The control point: envelopes, interlocks, emergency stop, approvals and leases, telemetry, runs, twins |
-| [`labframe/runs.py`](labframe/runs.py) | Run store and the hash-chained ledger |
+| [`labframe/runs.py`](labframe/runs.py), [`ledger.py`](labframe/ledger.py) | Run store; hash-chained, file-locked ledgers |
+| [`labframe/state.py`](labframe/state.py), [`signing.py`](labframe/signing.py) | Persistent approvals and stops; Ed25519 signed runs and bundles |
+| [`labframe/adapters/`](labframe/adapters/) | PyMeasure and QCoDeS driver adapters |
+| [`labframe/evals/`](labframe/evals/) | Labframe-Bench: tasks, harness, scripted and model agents |
 | [`labframe/sim.py`](labframe/sim.py) | Simulated clock, Peltier stage, SMU + diode physics, fault injection |
 | [`labframe/protocols.py`](labframe/protocols.py) | Settle, IV curve, temperature series, closed-loop calibration |
 | [`labframe/rehearsal.py`](labframe/rehearsal.py) | Rehearse on a twin; rerun and check reproducibility |
@@ -162,7 +199,7 @@ Where it's headed, and why: [docs/vision.md](docs/vision.md).
 
 ## Status
 
-Labframe 0.1 is alpha. The core (envelopes, approvals, ledger, twins, protocols, MCP/HTTP/CLI, dashboard) is implemented and tested on the simulated bench and on a simulated SCPI instrument via pyvisa-sim; CI runs on Python 3.10–3.13. It has **not yet been validated on physical hardware**, approvals are held in memory by the serving process, and the envelope is a software safeguard: it complements, and never replaces, hardware interlocks and a lab's own safety rules.
+Labframe is alpha ([v0.1.0](https://github.com/zackdonovan/lab-os/releases/tag/v0.1.0); `main` is heading to 0.2). The core (envelopes, interlocks, persistent approvals, signed ledgers, twins, protocols, MCP/HTTP/CLI, dashboard, benchmark) is implemented and tested on the simulated bench, on a simulated SCPI instrument via pyvisa-sim, and on PyMeasure and QCoDeS simulated/mock instruments; CI runs on Python 3.10–3.13. It has **not yet been validated on physical hardware**, and the envelope is a software safeguard: it complements, and never replaces, hardware interlocks and a lab's own safety rules.
 
 ### The earlier prototype
 

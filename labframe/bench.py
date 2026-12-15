@@ -477,9 +477,10 @@ class Bench:
         is persisted, so a bench restarted on the same store comes back stopped.
         """
         with self._lock:
-            applied = self.safe_state(actor=actor, reason=reason)
             stop = {"by": actor, "reason": reason, "at": self.clock.now()}
-            self._record_state("bench.emergency_stop", {**stop, "applied": applied}, actor=actor)
+            # Record the stop first: even if driving instruments to safety fails, the bench refuses changes.
+            self._record_state("bench.emergency_stop", stop, actor=actor)
+            applied = self.safe_state(actor=actor, reason=reason)
             return {"stopped": True, **stop, "applied": applied}
 
     def reset(self, by: str = "human") -> dict[str, Any]:
@@ -502,9 +503,14 @@ class Bench:
                 for spec in inst.envelope_settings():
                     if spec.default is None:
                         continue
-                    inst.apply(spec.name, spec.default)
-                    self.analyzer.setting_changed(name, self.clock.now())
-                    applied.append({"instrument": name, "setting": spec.name, "value": spec.default})
+                    entry: dict[str, Any] = {"instrument": name, "setting": spec.name, "value": spec.default}
+                    try:  # one failing instrument must not keep the others from reaching safety
+                        inst.apply(spec.name, spec.default)
+                        self.analyzer.setting_changed(name, self.clock.now())
+                    except Exception as exc:
+                        logger.exception("safe state: %s.%s failed", name, spec.name)
+                        entry["error"] = f"{type(exc).__name__}: {exc}"
+                    applied.append(entry)
             self._log("action.safe_state", {"reason": reason, "applied": applied}, actor=actor)
         return applied
 

@@ -193,6 +193,7 @@ def test_out_of_envelope_refused_with_nothing_written(bench, monkeypatch):
     assert exc.value.rule == "max_step"
     assert writes == []
     assert parse_number(driver.ask(":SOUR:VOLT?")) == pytest.approx(2.0)
+    writes.clear()  # (the query above went through write too)
     bench.set("psu", "voltage_v", 6.0)  # control: an allowed change does reach the device
     assert writes == [":SOUR:VOLT 6.0000"]
 

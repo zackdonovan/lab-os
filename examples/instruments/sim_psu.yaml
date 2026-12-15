@@ -1,8 +1,7 @@
 # pyvisa-sim definition of a simple programmable power supply with a meter.
 #
 #   *IDN?           -> identification string
-#   :SOUR:VOLT <v>  -> set the output voltage. <v> must be written with a decimal
-#                      point (e.g. "1.5000"; pyvisa-sim's {:f} parser rejects "3").
+#   :SOUR:VOLT <v>  -> set the output voltage ("3", "1.5", "1e-05" all accepted).
 #                      The device's own hard limit is 0-30 V; out-of-range or
 #                      malformed writes make pyvisa-sim queue an "ERROR" reply.
 #                      The Labframe bench envelope (examples/scpi_bench.yaml) is
@@ -40,7 +39,7 @@ devices:
           q: ":SOUR:VOLT?"
           r: "{:.4f}"
         setter:
-          q: ":SOUR:VOLT {:f}"
+          q: ":SOUR:VOLT {}"
         specs:
           type: float
           min: 0
