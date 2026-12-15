@@ -11,6 +11,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from labframe import __version__
 from labframe.bench import ApprovalRequired, Bench
 from labframe.instruments import SafetyError
@@ -234,7 +236,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     from labframe.agent.tools import ToolDispatcher
 
     bench = _bench(args)
-    print(f"[labframe] MCP server on stdio for bench {bench.name!r}, store {bench.store.root}", file=sys.stderr)
+    bench.start_heartbeat()
+    print(f"[labframe] MCP server on stdio for bench {bench.name!r}, store {bench.store.root}{'' if bench.armed else ' (NOT ARMED: read-only)'}", file=sys.stderr)
     McpServer(ToolDispatcher(bench)).serve()
     return 0
 
@@ -246,7 +249,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print('the server needs extra packages: pip install "labframe[server]"', file=sys.stderr)
         return 1
     bench = _bench(args)
-    print(f"Labframe dashboard: http://{args.host}:{args.port}  (bench {bench.name!r}, store {bench.store.root})")
+    bench.start_heartbeat()
+    print(f"Labframe dashboard: http://{args.host}:{args.port}  (bench {bench.name!r}, store {bench.store.root}){'' if bench.armed else '  NOT ARMED: read-only'}")
     serve(bench, host=args.host, port=args.port)
     return 0
 
@@ -395,6 +399,104 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _envelope_overrides(pairs: list[str] | None) -> dict[str, dict[str, Any]]:
+    """--set voltage_v.maximum=12 -> {"voltage_v": {"maximum": 12}}"""
+    out: dict[str, dict[str, Any]] = {}
+    for pair in pairs or []:
+        key, _, value = pair.partition("=")
+        setting, _, field = key.partition(".")
+        if not field or not value:
+            raise ValueError(f"expected setting.field=value (e.g. voltage_v.maximum=12), got {pair!r}")
+        out.setdefault(setting, {})[field] = json.loads(value)
+    return out
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    from labframe.hardware import scan
+
+    found = scan(serial=not args.no_serial, visa=not args.no_visa, lan=args.lan, timeout_s=args.timeout, baudrate=args.baud, extra=args.resource, all_ports=args.all_ports)
+    if args.json:
+        _print(found)
+        return 0
+    if not found:
+        print("No instruments found.")
+        print("  Serial/USB: is it plugged in, and do you have permission (Linux: add yourself to the dialout group)?")
+        print("  USB-TMC/GPIB: install a VISA backend (pip install pyvisa-py, or NI-VISA).")
+        print("  LAN: pass --lan 192.168.1.0/24 (or a host) to look for SCPI sockets on port 5025.")
+        return 1
+    for d in found:
+        idn = d.get("idn") or ("no *IDN? reply" if d.get("error") else "")
+        prof = f"  -> profile {d['profile']}" if d.get("profile") else ""
+        extra = f" [{d['description']}]" if d.get("description") else ""
+        print(f"{d['resource']:<40} {idn}{prof}{extra}")
+    ready = [d for d in found if d.get("idn")]
+    if ready:
+        print(f"\nNext: labframe connect {ready[0]['resource']} -o bench.yaml")
+    return 0
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    from labframe.hardware import connect
+
+    out = connect(
+        args.resource,
+        output=args.output,
+        name=args.name,
+        profile=args.profile,
+        backend=args.backend,
+        baudrate=args.baud,
+        envelope=_envelope_overrides(args.set),
+        store=args.store,
+        timeout_s=args.timeout,
+    )
+    if args.json:
+        _print(out)
+        return 0
+    ident, pr, dr = out["identity"], out["probe"], out["dry_run"]
+    print(f"1. Identified   {ident['idn'] or 'no *IDN? reply'}  ({args.resource}, {ident.get('latency_ms', '?')} ms)")
+    print(f"2. Profile      {out['profile']}  [{out['verified']}]")
+    if pr["errors"]:
+        print(f"3. Probe        FAILED: {'; '.join(pr['errors'])}")
+    else:
+        last = pr["readings"][-1] if pr["readings"] else {}
+        print(f"3. Probe        {len(pr['readings'])} read-only readings OK, ~{max(pr.get('read_ms', [0])):.0f} ms each: {json.dumps(last)}")
+        print(f"                current settings: {json.dumps(pr['current_settings'])}")
+    for o in pr.get("outside_envelope", []):
+        print(f"   WARNING      {o['setting']} is currently {o['current']}, outside the envelope {o['minimum']}..{o['maximum']}: widen it deliberately or bring the device into range by hand")
+    if dr.get("ran"):
+        status = "OK" if dr["ok"] else "PROBLEM"
+        print(f"4. Dry run      {status} on the simulated twin: " + ", ".join(f"{c['setting']} (in-envelope accepted: {c['in_envelope_accepted']}, out-of-envelope refused: {c['out_of_envelope_refused']})" for c in dr["checks"]))
+    else:
+        print(f"4. Dry run      skipped: {dr.get('reason')}")
+    print(f"5. Config       {out['config']}  (armed: false: read-only until you arm it)")
+    print("\nNext:")
+    print(f"  review the envelope in {out['config']}, then: labframe arm {out['config']}")
+    print(f"  labframe serve --config {out['config']}     # dashboard; works read-only before arming")
+    print(f"  labframe mcp --config {out['config']}       # give Claude (or any MCP client) the bench")
+    return 0 if not pr["errors"] else 2
+
+
+def cmd_arm(args: argparse.Namespace) -> int:
+    from labframe.hardware import arm
+
+    cfg = yaml.safe_load(Path(args.config).read_text())
+    print(f"Arming {args.config}. Envelopes:")
+    for iname, spec in cfg.get("instruments", {}).items():
+        for sname, sset in (spec.get("options", {}).get("settings") or {}).items():
+            env = {k: sset[k] for k in ("minimum", "maximum", "max_step", "approval_above", "default") if k in sset}
+            print(f"  {iname}.{sname}: {env}")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("refusing to arm without --yes when not interactive", file=sys.stderr)
+            return 1
+        if input("Agents and scripts will be able to change these settings within these limits. Arm? [y/N] ").strip().lower() != "y":
+            print("not armed")
+            return 1
+    out = arm(args.config, by=f"human:{os.environ.get('USER', 'cli')}")
+    print("armed" if out["changed"] else "already armed")
+    return 0
+
+
 # --- parser -------------------------------------------------------------------------------
 
 
@@ -498,6 +600,31 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-o", "--output", help="write full results as JSON")
     sp.add_argument("--markdown", help="write the report tables as Markdown")
     sp.add_argument("--quiet", action="store_true")
+
+    sp = add("scan", cmd_scan, "Find instruments on serial/USB, VISA, and the LAN, and identify them (*IDN?)")
+    sp.add_argument("--lan", action="append", help="host, host:port, or CIDR range to probe for SCPI sockets (repeatable)")
+    sp.add_argument("resource", nargs="*", help="extra resources to identify, e.g. /dev/pts/3 or tcp://host:5025")
+    sp.add_argument("--all-ports", action="store_true", help="also probe built-in serial ports with no USB device (/dev/ttyS*)")
+    sp.add_argument("--no-serial", action="store_true")
+    sp.add_argument("--no-visa", action="store_true")
+    sp.add_argument("--baud", type=int, default=115200, help="baud rate for serial ports")
+    sp.add_argument("--timeout", type=float, default=1.0)
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("connect", cmd_connect, "Bring up an instrument: identify, match a profile, probe read-only, write a disarmed config, dry-run")
+    sp.add_argument("resource", help="e.g. /dev/ttyACM0, COM3, tcp://192.168.1.50:5025, USB0::...::INSTR, GPIB0::12::INSTR")
+    sp.add_argument("-o", "--output", default="bench.yaml")
+    sp.add_argument("--name", help="instrument name in the bench (default from the profile's kind)")
+    sp.add_argument("--profile", help="profile id or YAML file (default: matched from *IDN?)")
+    sp.add_argument("--set", action="append", help="envelope override, e.g. voltage_v.maximum=12 (repeatable)")
+    sp.add_argument("--backend", help="VISA backend, e.g. @py or path/to/sim.yaml@sim")
+    sp.add_argument("--baud", type=int)
+    sp.add_argument("--timeout", type=float, default=2.0)
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("arm", cmd_arm, "After reviewing a connected bench's config, allow it to change settings")
+    sp.add_argument("config")
+    sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
 
     sp = add("approvals", cmd_approvals, "List pending approval requests (from the store, or a server with --url)")
     sp.add_argument("--url", help="ask a running server instead of reading the store")

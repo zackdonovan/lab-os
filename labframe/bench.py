@@ -23,6 +23,7 @@ import logging
 import secrets
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -39,6 +40,18 @@ from labframe.state import Approval, BenchState
 APPROVAL_LEASE_S = 15 * 60
 
 logger = logging.getLogger("labframe")
+
+
+class InstrumentFault(RuntimeError):
+    """An instrument stopped responding. The bench has gone to its safe state and recorded it."""
+
+    def __init__(self, instrument: str, message: str, details: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.instrument = instrument
+        self.details = details or {}
+
+
+IO_ERRORS = (OSError, ConnectionError, TimeoutError)
 
 
 class ApprovalRequired(Exception):
@@ -161,6 +174,9 @@ class Bench:
         interlocks: list[Interlock] | None = None,
         signer: Any = None,
         watch: dict[str, float] | None = None,
+        armed: bool = True,
+        on_fault: str = "safe_state",
+        heartbeat: dict[str, float] | None = None,
     ):
         self.instruments = instruments
         self.store = store if isinstance(store, RunStore) else RunStore(store)
@@ -179,6 +195,11 @@ class Bench:
         self._lock = threading.RLock()
         self.interlocks = list(interlocks or [])
         self.signer = signer
+        self.armed = armed
+        self.on_fault = on_fault  # "safe_state" (default) or "none"
+        self.faults: dict[str, dict[str, Any]] = {}
+        self.heartbeat = {k: float(v) for k, v in (heartbeat or {}).items() if float(v) > 0}
+        self._hb_stop: threading.Event | None = None
         self.watch = {k: float(v) for k, v in (watch or {}).items() if float(v) > 0}
         self._last_watch: dict[str, float] = {}
         self._last_reading: dict[str, dict[str, float]] = {}
@@ -206,6 +227,9 @@ class Bench:
             interlocks=[Interlock(**i) for i in config.get("interlocks", [])],
             signer=_load_signer(config.get("signing_key")),
             watch=config.get("watch"),
+            armed=bool(config.get("armed", True)),
+            on_fault=config.get("on_fault", "safe_state"),
+            heartbeat=config.get("heartbeat"),
             config=config,
             name=config.get("name", "bench"),
         )
@@ -264,6 +288,8 @@ class Bench:
             "name": self.name,
             "simulated_clock": bool(getattr(self.clock, "simulated", False)),
             "stopped": self.stopped,
+            "armed": self.armed,
+            "faults": self.faults,
             "interlocks": [i.describe() for i in self.interlocks],
             "instruments": {n: i.describe() for n, i in self.instruments.items()},
         }
@@ -292,7 +318,12 @@ class Bench:
 
     def read(self, name: str, actor: str = "script") -> dict[str, float]:
         with self._lock:
-            values = self.instrument(name).read()
+            if name in self.faults:
+                raise InstrumentFault(name, f"{name} is faulted ({self.faults[name]['error']}); reconnect it first", self.faults[name])
+            try:
+                values = self.instrument(name).read()
+            except IO_ERRORS as exc:
+                raise self._fault(name, exc, actor, during="read") from exc
             self._last_reading[name] = values
             ts = self.clock.now()
             record = {"ts": ts, "device": name, "values": values}
@@ -354,6 +385,17 @@ class Bench:
             now = self.clock.now()
             attempt = {"instrument": name, "setting": setting, "value": value, "previous": current, "reason": reason}
             try:
+                if not self.armed:
+                    raise SafetyError(
+                        "the bench is not armed: it is read-only until a person runs `labframe arm` after reviewing its config",
+                        rule="not_armed",
+                    )
+                if name in self.faults:
+                    raise SafetyError(
+                        f"{name} is faulted ({self.faults[name]['error']}); a person must reconnect it first",
+                        rule="instrument_fault",
+                        details=self.faults[name],
+                    )
                 stopped = self.stopped
                 if stopped is not None:
                     raise SafetyError(
@@ -379,7 +421,10 @@ class Bench:
                     else:
                         approval = self._request_approval(name, setting, float(value), actor, reason, now)
                         raise ApprovalRequired(approval)
-            inst.apply(setting, float(value))
+            try:
+                inst.apply(setting, float(value))
+            except IO_ERRORS as exc:
+                raise self._fault(name, exc, actor, during=f"set {setting}={value}") from exc
             self._last_set[(name, setting)] = now
             self.analyzer.setting_changed(name, now)
             self._log("action.set", attempt, actor=actor)
@@ -470,6 +515,71 @@ class Bench:
                     details={"interlock": lock.describe(), "observed": observed},
                 )
 
+    def start_heartbeat(self) -> bool:
+        """Read heartbeat instruments in the background, so devices with a watchdog stay fed,
+        alerts keep firing while agents idle, and a dropped cable is noticed within seconds."""
+        if not self.heartbeat or self._hb_stop is not None:
+            return False
+        stop = threading.Event()
+        self._hb_stop = stop
+
+        def loop() -> None:
+            last: dict[str, float] = {}
+            while not stop.wait(0.2):
+                now = time.monotonic()
+                for name, every in self.heartbeat.items():
+                    if name in self.faults or now - last.get(name, 0.0) < every:
+                        continue
+                    last[name] = now
+                    try:
+                        self.read(name, actor="heartbeat")
+                    except Exception:
+                        pass  # a fault is already recorded by read()
+
+        threading.Thread(target=loop, name="labframe-heartbeat", daemon=True).start()
+        return True
+
+    def stop_heartbeat(self) -> None:
+        if self._hb_stop is not None:
+            self._hb_stop.set()
+            self._hb_stop = None
+
+    def _fault(self, name: str, exc: BaseException, actor: str, during: str) -> InstrumentFault:
+        """An instrument failed mid-operation: record it, go to the safe state, and refuse it until reconnected."""
+        info = {"instrument": name, "error": str(exc), "error_type": type(exc).__name__, "during": during, "at": self.clock.now()}
+        self.faults[name] = info
+        logger.error("instrument %s faulted during %s: %s", name, during, exc)
+        self._log("instrument.fault", info, actor="system")
+        if self.active_run is not None:
+            self.active_run.alerts += 1
+            self.store.save(self.active_run)
+        applied: list[dict[str, Any]] = []
+        if self.on_fault == "safe_state":
+            applied = self.safe_state(actor="system", reason=f"{name} faulted: {exc}", skip=(name,))
+        self._alerts.append({"type": "instrument_fault", "severity": "critical", "device": name, "message": f"{name} stopped responding during {during}: {exc}", "ts": self.clock.now(), "run_id": self.active_run.run_id if self.active_run else None})
+        return InstrumentFault(
+            name,
+            f"{name} stopped responding during {during} ({exc}). The bench went to its safe state"
+            f"{' (other instruments set to their defaults)' if applied else ''} and recorded it; a person must reconnect {name}.",
+            {**info, "safe_state": applied},
+        )
+
+    def reconnect(self, name: str, by: str = "human") -> dict[str, Any]:
+        """Reopen a faulted instrument's link, re-read its state, and clear the fault."""
+        with self._lock:
+            inst = self.instrument(name)
+            if hasattr(inst, "reconnect"):
+                inst.reconnect()
+            try:
+                values = inst.read()
+                inst.current_settings()
+            except IO_ERRORS as exc:
+                self._log("instrument.reconnect_failed", {"instrument": name, "error": str(exc)}, actor=by)
+                raise InstrumentFault(name, f"{name} still isn't responding: {exc}") from exc
+            was = self.faults.pop(name, None)
+            self._log("instrument.reconnected", {"instrument": name, "was": was, "reading": values}, actor=by)
+            return {"instrument": name, "reconnected": True, "reading": values}
+
     def emergency_stop(self, actor: str = "human", reason: str = "emergency stop") -> dict[str, Any]:
         """Drive every instrument to its safe defaults and refuse all changes until :meth:`reset`.
 
@@ -495,13 +605,13 @@ class Bench:
         if by.split(":")[0] in self.approval_actors or not by.startswith("human"):
             raise PermissionError(f"only a person (actor 'human:<name>') can {what}; got {by!r}")
 
-    def safe_state(self, actor: str = "system", reason: str = "safe state") -> list[dict[str, Any]]:
+    def safe_state(self, actor: str = "system", reason: str = "safe state", skip: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         """Return every setting to its declared default (e.g. after an abort)."""
         applied = []
         with self._lock:
             for name, inst in self.instruments.items():
                 for spec in inst.envelope_settings():
-                    if spec.default is None:
+                    if spec.default is None or name in skip:
                         continue
                     entry: dict[str, Any] = {"instrument": name, "setting": spec.name, "value": spec.default}
                     try:  # one failing instrument must not keep the others from reaching safety
@@ -650,6 +760,7 @@ class Bench:
         return result
 
     def close(self) -> None:
+        self.stop_heartbeat()
         for inst in self.instruments.values():
             inst.close()
 

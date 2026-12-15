@@ -119,12 +119,12 @@ def test_lazy_open_and_close(tmp_path, monkeypatch):
         write_termination="\n",
         read_termination="\n",
     )
-    assert psu._inst is None
+    assert psu._transport is None  # nothing opened yet
     assert psu.model == "explicit"
     assert 98 <= psu.read()["current_ma"] <= 102
-    assert psu._inst is not None
+    assert psu.transport.is_open
     psu.close()
-    assert psu._inst is None
+    assert not psu.transport.is_open
 
 
 def test_bad_config_and_missing_sim_file(tmp_path, monkeypatch):

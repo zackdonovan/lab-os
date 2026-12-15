@@ -68,7 +68,7 @@ class ToolDispatcher:
 
     # --- execution -----------------------------------------------------------------
     def call(self, name: str, args: dict[str, Any] | None = None, actor: str | None = None) -> dict[str, Any]:
-        from labframe.bench import ApprovalRequired
+        from labframe.bench import ApprovalRequired, InstrumentFault
 
         actor = actor or self.actor
         args = dict(args or {})
@@ -88,6 +88,15 @@ class ToolDispatcher:
                 "approval": exc.approval.to_dict(),
                 "hint": "A person must approve this in the Labframe dashboard or with `labframe approve`. "
                 "Continue with other work or wait, then retry the same call.",
+            }
+        except InstrumentFault as exc:
+            return {
+                "ok": False,
+                "error_type": "instrument_fault",
+                "error": str(exc),
+                "details": exc.details,
+                "hint": "The instrument stopped responding; the bench is in its safe state. Tell the user, and stop "
+                "using this instrument until a person reconnects it.",
             }
         except SafetyError as exc:
             return {
