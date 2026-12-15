@@ -226,15 +226,13 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     try:
-        import uvicorn
-
-        from labframe.server import create_app
+        from labframe.server import serve
     except ImportError:
         print('the server needs extra packages: pip install "labframe[server]"', file=sys.stderr)
         return 1
     bench = _bench(args)
     print(f"Labframe dashboard: http://{args.host}:{args.port}  (bench {bench.name!r}, store {bench.store.root})")
-    uvicorn.run(create_app(bench), host=args.host, port=args.port, log_level="warning")
+    serve(bench, host=args.host, port=args.port)
     return 0
 
 

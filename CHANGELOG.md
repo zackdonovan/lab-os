@@ -13,7 +13,7 @@ First release of the `labframe` Python package: an agent-native control plane fo
 - Rehearsal on twins (refusals, approvals needed, alerts, predicted results) and reruns with reproducibility checks.
 - Agent tool surface exported as MCP, OpenAI, and Anthropic tool schemas; dependency-free MCP stdio server; HTTP tool endpoint; scripted reference agent (`labframe demo`).
 - SCPI instruments declared in YAML (pyvisa), legacy-driver adapter, MQTT and web-workspace sinks.
-- HTTP API with live stream and dashboard (`labframe serve`).
+- HTTP API with live stream (SSE), human-only approval and reset endpoints, optional bearer token, and a single-file dashboard (`labframe serve`): runs, ledger timeline, IV and telemetry plots, live readings, approvals tray, emergency stop.
 - CLI: demo, run, rehearse, runs, show, ledger, verify, compare, export, rerun, protocols, tools, mcp, serve, approvals, approve.
 - CI on Python 3.10-3.13 plus a typecheck of the web workspace.
 

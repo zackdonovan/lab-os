@@ -335,3 +335,13 @@ def test_emergency_stop_and_reset(bench):
     bench.set("smu", "voltage_v", 0.1)
     types = [e["type"] for e in bench.store.events(bench.active_run.run_id)]
     assert "bench.emergency_stop" in types and "bench.reset" in types
+
+
+def test_agents_cannot_approve_or_reset(bench):
+    with pytest.raises(ApprovalRequired) as exc:
+        bench.set("smu", "voltage_v", 0.9, actor="agent:x")
+    with pytest.raises(PermissionError):
+        bench.approve(exc.value.approval.id, by="agent:x")
+    with pytest.raises(PermissionError):
+        bench.deny(exc.value.approval.id, by="script")
+    bench.approve(exc.value.approval.id, by="human:zack")

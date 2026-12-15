@@ -23,7 +23,6 @@ import logging
 import secrets
 import tempfile
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -273,7 +272,12 @@ class Bench:
 
     def subscribe(self, callback: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         self._subscribers.append(callback)
-        return lambda: self._subscribers.remove(callback)
+
+        def unsubscribe() -> None:
+            if callback in self._subscribers:
+                self._subscribers.remove(callback)
+
+        return unsubscribe
 
     def _emit(self, record: dict[str, Any]) -> None:
         for cb in list(self._subscribers):
@@ -397,6 +401,7 @@ class Bench:
 
     def approve(self, approval_id: str, by: str = "human", lease_s: float = APPROVAL_LEASE_S) -> dict[str, Any]:
         with self._lock:
+            self._require_person(by)
             a = self._approvals[approval_id]
             if a.status != "pending":
                 raise ValueError(f"approval {approval_id} is already {a.status}")
@@ -408,6 +413,7 @@ class Bench:
 
     def deny(self, approval_id: str, by: str = "human", reason: str | None = None) -> dict[str, Any]:
         with self._lock:
+            self._require_person(by)
             a = self._approvals[approval_id]
             if a.status != "pending":
                 raise ValueError(f"approval {approval_id} is already {a.status}")
@@ -442,12 +448,16 @@ class Bench:
 
     def reset(self, by: str = "human") -> dict[str, Any]:
         with self._lock:
-            if not by.startswith("human"):
-                raise PermissionError("only a person can reset an emergency stop")
+            self._require_person(by, "reset an emergency stop")
             was = self.stopped
             self.stopped = None
             self._log("bench.reset", {"was": was}, actor=by)
             return {"stopped": False, "was": was}
+
+    def _require_person(self, by: str, what: str = "decide approvals") -> None:
+        """Approvals and resets are decisions for people, never for the actors they gate."""
+        if by.split(":")[0] in self.approval_actors or not by.startswith("human"):
+            raise PermissionError(f"only a person (actor 'human:<name>') can {what}; got {by!r}")
 
     def safe_state(self, actor: str = "system", reason: str = "safe state") -> list[dict[str, Any]]:
         """Return every setting to its declared default (e.g. after an abort)."""
@@ -502,6 +512,7 @@ class Bench:
                 parent_run_id=parent_run_id,
                 rerun_of=rerun_of,
                 bench=self.snapshot(),
+                now=self.clock.now(),
             )
             self.active_run = run
             self._log("run.started", {"experiment": experiment, "params": params or {}, "project": project}, actor=actor)
@@ -521,7 +532,7 @@ class Bench:
             if note:
                 run.notes.append(note)
             run.status = status or ("flagged" if run.alerts else "completed")
-            run.ended_at = time.time()
+            run.ended_at = self.clock.now()
             self.store.save(run)
             self._log("run.ended", {"status": run.status, "results": run.results}, actor=actor)
             self.active_run = None
