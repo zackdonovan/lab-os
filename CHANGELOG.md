@@ -11,7 +11,7 @@
 - Benches can watch instruments during waits (`watch:` in config), so alerts fire even when nobody reads.
 - Bench configs can tighten an instrument's envelope (`envelope:` under an instrument).
 - Faults can be scheduled (`delay_s`); outlier alerts no longer repeat on every reading of a trend.
-- Optional extras: `sign`, `pymeasure`, `qcodes`.
+- Optional extras: `sign`, `pymeasure`, `qcodes` (the GS200 simulation test needs qcodes >= 0.63, which needs Python 3.12+; older versions are covered by the dummy-instrument tests).
 
 ## 0.1.0 (2026-12-15)
 

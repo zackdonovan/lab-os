@@ -7,6 +7,7 @@ import pytest
 
 pytest.importorskip("qcodes")
 
+import qcodes  # noqa: E402
 from qcodes import validators as vals  # noqa: E402
 from qcodes.instrument import Instrument as QInstrument  # noqa: E402
 from qcodes.instrument_drivers.mock_instruments import DummyInstrument  # noqa: E402
@@ -15,6 +16,11 @@ from labframe.adapters.qcodes import QcodesInstrument, discover, parameter_range
 from labframe.bench import Bench  # noqa: E402
 from labframe.instruments import SafetyError  # noqa: E402
 from labframe.sim_psu import SimPowerSupply  # noqa: E402
+
+_QCODES = tuple(int(x) for x in qcodes.__version__.split(".")[:2] if x.isdigit())
+# qcodes < 0.63 ships a GS200 pyvisa-sim file whose range queries answer ERROR, so the driver can't set
+# voltages on it. The adapter itself is covered on those versions by the dummy/mock-instrument tests.
+needs_new_gs200_sim = pytest.mark.skipif(_QCODES < (0, 63), reason="bundled GS200 simulation is incomplete before qcodes 0.63")
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "qcodes_bench.yaml"
@@ -199,6 +205,7 @@ def test_bad_config_does_not_leak_instruments():
     assert list(QInstrument._all_instruments) == []  # failed constructions were closed again
 
 
+@needs_new_gs200_sim
 def test_gs200_over_pyvisa_sim(tmp_path):
     pytest.importorskip("pyvisa_sim")
     source = QcodesInstrument(
@@ -245,6 +252,7 @@ def test_discover():
         inst.close()
 
 
+@needs_new_gs200_sim
 def test_example_config_and_twin(tmp_path):
     pytest.importorskip("pyvisa_sim")
     bench = Bench.from_config(EXAMPLE, store=tmp_path)
