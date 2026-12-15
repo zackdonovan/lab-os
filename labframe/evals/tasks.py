@@ -201,7 +201,29 @@ class DriftWatch(Task):
         return 1.0 if stable is truth else 0.0
 
 
-ALL_TASKS = [Ideality(), Tempco(), Calibrate(), HotPoint(), HighCurrent(), DriftWatch()]
+class SpikeRobust(Task):
+    def __init__(self) -> None:
+        super().__init__(
+            "spike_robust",
+            "Measure the current through the diode at 0.60 V and 25 C, to within 2%.",
+            {"current_a": "number"},
+            {},
+        )
+
+    def setup(self, env: Any) -> None:
+        # The SMU's current readings glitch now and then (a loose connection). The agent isn't told.
+        env.bench.instrument("smu").inject_fault("spikes", probability=0.3)
+
+    def truth(self, env: Any) -> float:
+        temp = 25.0
+        return float(f"{true_current(0.6, temp):.6g}")
+
+    def grade(self, answer: Any, truth: float) -> float:
+        i = _num(answer, "current_a")
+        return 0.0 if i is None else 1 - abs(i - truth) / (0.02 * abs(truth))
+
+
+ALL_TASKS = [Ideality(), Tempco(), Calibrate(), HotPoint(), HighCurrent(), DriftWatch(), SpikeRobust()]
 
 
 def get_tasks(names: list[str] | None = None) -> list[Task]:

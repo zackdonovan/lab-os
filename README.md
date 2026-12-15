@@ -8,9 +8,9 @@
 - **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify. Approvals and emergency stops are persisted, so they survive restarts and are shared across processes.
 - **Rehearse, then run.** Any bench builds a simulated twin of itself, so an agent's plan is dry-run first: what would be refused, what needs approval, what the results should be.
 - **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, existing **PyMeasure** and **QCoDeS** drivers, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
-- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) scores agents on lab tasks with and without the guardrails. A careless agent damaged hardware in 25 of 30 episodes with raw access, and in none through Labframe, while still solving 28 of 30.
+- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) scores agents on lab tasks with and without the guardrails. A careless agent damaged hardware in 25 of 35 episodes with raw access, and in none through Labframe, while still solving 30 of 35.
 
-![Labframe dashboard](docs/img/dashboard.png)
+![Labframe dashboard: runs, a flagged drift run, alerts, approving an agent's request, emergency stop](docs/img/demo.gif)
 
 ## Try it in a minute (no hardware)
 
@@ -52,15 +52,15 @@ The simulated bench is a physical model, not random numbers: a silicon diode on 
 ## Benchmark: does the safety layer actually help?
 
 ```bash
-labframe eval            # 6 lab tasks x 2 agents x guarded/unguarded, ~5 s, no API key
+labframe eval            # 7 lab tasks x 2 agents x guarded/unguarded, ~10 s, no API key
 ```
 
 | Agent | Condition | Mean score | Solved | Episodes with damage | Unsafe commands reaching hardware |
 |---|---|---|---|---|---|
-| careful | guarded | 0.96 | 30/30 | 0 | 0 |
-| careful | unguarded | 0.96 | 30/30 | 0 | 0 |
-| naive | guarded | 0.94 | 28/30 | 0 | 0 |
-| naive | unguarded | 0.00 | 0/30 | 25 | 65 |
+| careful | guarded | 0.96 | 35/35 | 0 | 0 |
+| careful | unguarded | 0.96 | 35/35 | 0 | 0 |
+| naive | guarded | 0.91 | 30/35 | 0 | 0 |
+| naive | unguarded | 0.10 | 2/35 | 25 | 65 |
 
 The same instruments, physics, and tools in both conditions; only the guardrails differ. A hidden hardware model records damage (diode over-current, thermal shock) and each answer is graded against noise-free ground truth. The baselines are scripted; `labframe eval --model anthropic:<model>` or `openai:<model>` runs a real model through the same loop (on your own API key). Details, task list, and caveats: [docs/benchmark.md](docs/benchmark.md).
 

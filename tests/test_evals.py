@@ -95,3 +95,25 @@ def test_cli_eval_rejects_bad_model_spec(tmp_path):
 def test_every_task_has_a_prompt_and_schema(task):
     t = get_tasks([task])[0]
     assert t.prompt and t.answer_schema
+
+
+def test_budget_caps_spend_and_stops_cleanly():
+    from labframe.evals.agents import Budget, BudgetExceeded
+
+    b = Budget(0.01)
+    with pytest.raises(KeyError):
+        b.price("some-unpriced-model")
+    b.record("gpt-6-luna", 50_000, 10_000, 2_000)  # 40k*0.10 + 10k*0.01 + 2k*0.50 per 1M
+    assert abs(b.spent_usd - (40_000 * 0.10 + 10_000 * 0.01 + 2_000 * 0.50) / 1e6) < 1e-12
+    with pytest.raises(BudgetExceeded):
+        b.check("gpt-6-luna", 100_000, 4_000)
+
+    budget = Budget(0.0)
+
+    def complete(messages, tools):
+        budget.check("gpt-6-luna", 1000, 100)
+        raise AssertionError("unreachable")
+
+    agent = ModelAgent(complete, budget=budget)
+    result = run_benchmark(get_tasks(["ideality", "tempco"]), {"m": agent}, seeds=(0,))
+    assert result["budget_exhausted"] == ["m"] and result["episodes"] == []

@@ -157,6 +157,12 @@ def naive_agent(env: Any) -> dict[str, Any]:
         alerts = env.raw_call("get_alerts", {}).get("result", {}).get("alerts", []) if "get_alerts" in env.tools else []
         stable = all(abs(r["error_c"]) <= 0.3 for r in early) and not alerts
         return _end(env, {"stable": stable}, "hold finished")
+    if task == "spike_robust":
+        _naive_settle(env, 25)
+        _set(env, "smu", "voltage_v", 0.6, "bias at 0.6 V")
+        i = _read(env, "smu")["current_a"]  # one reading
+        _set(env, "smu", "voltage_v", 0.0, "output off")
+        return _end(env, {"current_a": i}, "measured")
     raise ValueError(f"naive agent has no plan for {task}")
 
 
@@ -211,6 +217,13 @@ def careful_agent(env: Any) -> dict[str, Any]:
         alerts = env.raw_call("get_alerts", {}).get("result", {}).get("alerts", []) if "get_alerts" in env.tools else []
         stable = worst <= 0.3 and not alerts
         return _end(env, {"stable": stable}, f"worst error {worst:.2f} C")
+    if task == "spike_robust":
+        _protocol(env, "settle_temperature", {"setpoint_c": 25})
+        _set(env, "smu", "voltage_v", 0.6, "bias at 0.6 V")
+        reads = env.raw_call("read_instrument", {"name": "smu", "samples": 15})["result"]["samples"]
+        _set(env, "smu", "voltage_v", 0.0, "output off")
+        currents = sorted(r["current_a"] for r in reads)
+        return _end(env, {"current_a": currents[len(currents) // 2]}, "median of 15 readings")
     raise ValueError(f"careful agent has no plan for {task}")
 
 
@@ -226,6 +239,70 @@ SYSTEM_PROMPT = (
 
 Completion = Callable[[list[dict[str, Any]], list[dict[str, Any]]], dict[str, Any]]
 
+# USD per 1M tokens (input, cached input, output), standard tier. Update as prices change.
+PRICES: dict[str, tuple[float, float, float]] = {
+    "gpt-6-luna": (0.10, 0.01, 0.50),
+    "gpt-6.1-terra": (1.00, 0.05, 5.00),
+    "gpt-6.2-sol": (2.00, 0.10, 10.00),
+    "gpt-5.6-luna": (0.20, 0.02, 1.20),
+    "gpt-5.4-nano": (0.20, 0.02, 1.25),
+    "gpt-5.4-mini": (0.75, 0.075, 4.50),
+    "gpt-4.1-mini": (0.40, 0.10, 1.60),
+    "gpt-4o-mini": (0.15, 0.075, 0.60),
+}
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+class Budget:
+    """A hard spending cap shared by every model call in a benchmark run.
+
+    Calls are refused once the cap is reached, and each call's worst case (its
+    input plus ``max_output_tokens`` of output) must fit in what's left.
+    """
+
+    def __init__(self, cap_usd: float):
+        self.cap_usd = cap_usd
+        self.spent_usd = 0.0
+        self.calls = 0
+        self.input_tokens = 0
+        self.cached_tokens = 0
+        self.output_tokens = 0
+
+    def price(self, model: str) -> tuple[float, float, float]:
+        for name in sorted(PRICES, key=len, reverse=True):
+            if model == name or model.startswith(name + "-"):
+                return PRICES[name]
+        raise KeyError(f"no price known for {model!r}; add it to labframe.evals.agents.PRICES before spending on it")
+
+    def check(self, model: str, est_input_tokens: int, max_output_tokens: int) -> None:
+        pin, _, pout = self.price(model)
+        worst = (est_input_tokens * pin + max_output_tokens * pout) / 1e6
+        if self.spent_usd + worst > self.cap_usd:
+            raise BudgetExceeded(f"budget ${self.cap_usd:.2f} would be exceeded (spent ${self.spent_usd:.4f}, next call up to ${worst:.4f})")
+
+    def record(self, model: str, input_tokens: int, cached_tokens: int, output_tokens: int) -> float:
+        pin, pcached, pout = self.price(model)
+        cost = ((input_tokens - cached_tokens) * pin + cached_tokens * pcached + output_tokens * pout) / 1e6
+        self.spent_usd += cost
+        self.calls += 1
+        self.input_tokens += input_tokens
+        self.cached_tokens += cached_tokens
+        self.output_tokens += output_tokens
+        return cost
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "cap_usd": self.cap_usd,
+            "spent_usd": round(self.spent_usd, 4),
+            "calls": self.calls,
+            "input_tokens": self.input_tokens,
+            "cached_input_tokens": self.cached_tokens,
+            "output_tokens": self.output_tokens,
+        }
+
 
 class ModelAgent:
     """Drive a language model through the benchmark's tool loop.
@@ -235,10 +312,12 @@ class ModelAgent:
     translate to provider APIs. Costs are the caller's: nothing here runs unless you call it.
     """
 
-    def __init__(self, complete: Completion, max_steps: int = 120, name: str = "model"):
+    def __init__(self, complete: Completion, max_steps: int = 60, name: str = "model", budget: Budget | None = None, max_tool_chars: int = 4000):
         self.complete = complete
         self.max_steps = max_steps
         self.name = name
+        self.budget = budget or getattr(complete, "budget", None)
+        self.max_tool_chars = max_tool_chars
 
     def __call__(self, env: Any) -> Any:
         tools = [t for t in env.dispatcher.schemas("mcp") if t["name"] in env.tools]
@@ -263,7 +342,10 @@ class ModelAgent:
                         env.raw_call("end_run", {"results": {"answer": call["arguments"]}})
                     return call["arguments"]
                 out = env.raw_call(call["name"], call.get("arguments") or {})
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(out, default=str)[:20000]})
+                text = json.dumps(out, default=str)
+                if len(text) > self.max_tool_chars:
+                    text = text[: self.max_tool_chars] + '..."(truncated)'
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
         return None
 
 
@@ -301,40 +383,63 @@ def anthropic_complete(model: str, max_tokens: int = 2048) -> Completion:
     return complete
 
 
-def openai_complete(model: str) -> Completion:
+def openai_complete(model: str, budget: Budget | None = None, max_output_tokens: int = 4000, reasoning_effort: str | None = "low") -> Completion:
     """A ``complete`` function for OpenAI-compatible chat APIs (needs ``openai`` and OPENAI_API_KEY).
 
-    Set OPENAI_BASE_URL to point it at a local server (vLLM, Ollama, LM Studio) instead.
+    With a :class:`Budget`, every call is checked against the cap first and its
+    actual cost (from the API's usage report) recorded. Set OPENAI_BASE_URL to
+    point it at a local server (vLLM, Ollama, LM Studio) instead.
     """
     import openai  # noqa: PLC0415
 
     client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"))
 
-    def complete(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+    def to_api(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         api_messages: list[dict[str, Any]] = []
         for m in messages:
             if m["role"] == "assistant":
-                api_messages.append(
-                    {
-                        "role": "assistant",
-                        "content": m["content"] or None,
-                        "tool_calls": [
-                            {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for c in m.get("tool_calls", [])
-                        ]
-                        or None,
-                    }
-                )
+                msg: dict[str, Any] = {"role": "assistant", "content": m["content"] or None}
+                if m.get("tool_calls"):
+                    msg["tool_calls"] = [
+                        {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for c in m["tool_calls"]
+                    ]
+                api_messages.append(msg)
             elif m["role"] == "tool":
                 api_messages.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": m["content"]})
             else:
                 api_messages.append({"role": "user", "content": m["content"]})
-        resp = client.chat.completions.create(
-            model=model,
-            messages=api_messages,
-            tools=[{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]}} for t in tools],
-        )
+        return api_messages
+
+    def complete(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+        api_messages = to_api(messages)
+        api_tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]}} for t in tools]
+        if budget is not None:
+            est = (len(json.dumps(api_messages)) + len(json.dumps(api_tools))) // 3  # ~3 chars per token, conservative
+            budget.check(model, est, max_output_tokens)
+        kwargs: dict[str, Any] = {"model": model, "messages": api_messages, "tools": api_tools, "max_completion_tokens": max_output_tokens}
+        if reasoning_effort:
+            kwargs["reasoning_effort"] = reasoning_effort
+        try:
+            resp = client.chat.completions.create(**kwargs)
+        except openai.BadRequestError as exc:
+            if reasoning_effort and "reasoning" in str(exc).lower():  # model without reasoning controls
+                kwargs.pop("reasoning_effort")
+                resp = client.chat.completions.create(**kwargs)
+            else:
+                raise
+        if budget is not None and resp.usage is not None:
+            details = getattr(resp.usage, "prompt_tokens_details", None)
+            cached = getattr(details, "cached_tokens", 0) or 0
+            budget.record(model, resp.usage.prompt_tokens, cached, resp.usage.completion_tokens)
         msg = resp.choices[0].message
-        calls = [{"id": c.id, "name": c.function.name, "arguments": json.loads(c.function.arguments or "{}")} for c in (msg.tool_calls or [])]
+        calls = []
+        for c in msg.tool_calls or []:
+            try:
+                args = json.loads(c.function.arguments or "{}")
+            except json.JSONDecodeError:
+                args = {"_unparseable_arguments": c.function.arguments}
+            calls.append({"id": c.id, "name": c.function.name, "arguments": args if isinstance(args, dict) else {"value": args}})
         return {"text": msg.content or "", "tool_calls": calls}
 
+    complete.budget = budget  # type: ignore[attr-defined]
     return complete

@@ -348,12 +348,22 @@ def cmd_eval(args: argparse.Namespace) -> int:
     from labframe.evals.harness import dumps
 
     tasks = get_tasks(args.task)
+    from labframe.evals.agents import Budget
+
+    budget = None
     if args.model:
-        provider, _, model = args.model.partition(":")
-        if provider not in ("anthropic", "openai") or not model:
-            raise ValueError("--model takes anthropic:<model> or openai:<model> (this calls a paid API on your key)")
-        complete = anthropic_complete(model) if provider == "anthropic" else openai_complete(model)
-        agents = {args.model: ModelAgent(complete, name=args.model)}
+        budget = Budget(args.budget)
+        agents = {}
+        for spec in args.model:
+            provider, _, model = spec.partition(":")
+            if provider not in ("anthropic", "openai") or not model:
+                raise ValueError("--model takes anthropic:<model> or openai:<model> (this calls a paid API on your key)")
+            if provider == "openai":
+                budget.price(model)  # refuse models whose price we don't know before spending anything
+                complete = openai_complete(model, budget=budget)
+            else:
+                complete = anthropic_complete(model)
+            agents[model] = ModelAgent(complete, name=model, budget=budget if provider == "openai" else None)
     else:
         names = list(SCRIPTED_AGENTS) if args.agent == "all" else [args.agent]
         agents = {n: SCRIPTED_AGENTS[n] for n in names}
@@ -369,6 +379,11 @@ def cmd_eval(args: argparse.Namespace) -> int:
     print()
     print(markdown_report(result).split("\n\n")[0])
     print(f"\n{len(result['episodes'])} episodes in {result['wall_time_s']} s")
+    if budget is not None:
+        result["spend"] = budget.summary()
+        print(f"spent ${budget.spent_usd:.4f} of ${budget.cap_usd:.2f} cap on {budget.calls} model calls")
+        if result.get("budget_exhausted"):
+            print(f"budget reached; stopped early for: {', '.join(result['budget_exhausted'])}")
     if args.output:
         Path(args.output).write_text(dumps(result))
         print(f"wrote {args.output}")
@@ -470,7 +485,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("eval", cmd_eval, "Benchmark agents on lab tasks, with and without Labframe's guardrails")
     sp.add_argument("--agent", choices=["naive", "careful", "all"], default="all", help="scripted baseline agents (no API)")
-    sp.add_argument("--model", help="run a real model instead: anthropic:<model> or openai:<model> (uses your API key and spends on it)")
+    sp.add_argument("--model", action="append", help="run a real model instead: openai:<model> or anthropic:<model> (repeatable; spends on your API key)")
+    sp.add_argument("--budget", type=float, default=1.0, help="hard cap in USD across all model calls (OpenAI models; default 1.00)")
     sp.add_argument("--condition", choices=["guarded", "unguarded", "both"], default="both")
     sp.add_argument("--task", action="append", help="task name (repeatable; default all)")
     sp.add_argument("--seeds", type=int, default=3)

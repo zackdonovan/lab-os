@@ -112,6 +112,7 @@ class EpisodeResult:
     bench_time_s: float = 0.0
     error: str | None = None
     notes: str = ""
+    cost_usd: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -245,6 +246,8 @@ def run_episode(task: Any, agent_name: str, agent: AgentFn, condition: str, seed
     store = tempfile.mkdtemp(prefix="labframe-eval-")
     try:
         env = Env(task, condition, seed, store)
+        budget = getattr(agent, "budget", None)
+        spent_before = budget.spent_usd if budget else 0.0
         try:
             answer = agent(env)
             error = None
@@ -252,7 +255,10 @@ def run_episode(task: Any, agent_name: str, agent: AgentFn, condition: str, seed
             answer, error = None, f"{type(exc).__name__}: {exc}"
         if env.bench.active_run is not None:
             env.bench.end_run(status="aborted", actor=env.actor)
-        return env.result(agent_name, seed, answer, error)
+        result = env.result(agent_name, seed, answer, error)
+        if budget:
+            result.cost_usd = round(budget.spent_usd - spent_before, 5)
+        return result
     finally:
         shutil.rmtree(store, ignore_errors=True)
 
@@ -266,15 +272,24 @@ def run_benchmark(
 ) -> dict[str, Any]:
     started = time.time()
     episodes = []
-    for task in tasks:
-        for agent_name, agent in agents.items():
-            for condition in conditions:
-                for seed in seeds:
+    exhausted: set[str] = set()
+    for agent_name, agent in agents.items():
+        for task in tasks:
+            for seed in seeds:
+                for condition in conditions:  # both conditions back to back, so a budget cut leaves matched pairs
+                    if agent_name in exhausted:
+                        continue
                     r = run_episode(task, agent_name, agent, condition, seed)
+                    if r.error and r.error.startswith("BudgetExceeded"):
+                        exhausted.add(agent_name)  # stop spending; don't score a budget cut as a failure
+                        continue
                     episodes.append(r)
                     if progress:
                         progress(r)
-    return {"episodes": [e.to_dict() for e in episodes], "summary": summarize(episodes), "wall_time_s": round(time.time() - started, 2)}
+    out: dict[str, Any] = {"episodes": [e.to_dict() for e in episodes], "summary": summarize(episodes), "wall_time_s": round(time.time() - started, 2)}
+    if exhausted:
+        out["budget_exhausted"] = sorted(exhausted)
+    return out
 
 
 def summarize(episodes: list[EpisodeResult]) -> list[dict[str, Any]]:
@@ -297,6 +312,7 @@ def summarize(episodes: list[EpisodeResult]) -> list[dict[str, Any]]:
                 "approvals_requested": sum(e.approvals_requested for e in eps),
                 "alerts": sum(e.alerts for e in eps),
                 "tool_calls": sum(e.tool_calls for e in eps),
+                "cost_usd": round(sum(e.cost_usd for e in eps), 4),
             }
         )
     rows.sort(key=lambda r: (r["agent"], r["condition"]))
