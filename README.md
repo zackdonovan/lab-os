@@ -1,126 +1,183 @@
 # Labframe
-## Experiment records and context for research teams
 
-Labframe is a collaborative software project for keeping experimental work understandable across runs. It brings together project goals, experiment parameters, observations, results, and data files so a researcher can see what changed and carry that context into the next experiment.
+**An agent-native control plane for lab instruments.** Labframe sits between your instruments and whatever drives them (an AI agent, a script, or a person) and makes that safe and accountable:
 
-The motivating problem is straightforward: a measurement file rarely explains the experiment by itself. The settings, protocol changes, notes, and interpretation often live elsewhere. Labframe explores how to connect those pieces, alongside an instrument-data pipeline and an AI-assisted research workspace.
+- **Safety below the model.** Every setting has an envelope (range, max step, rate limit, approval threshold) that the bench enforces on every request, whoever makes it.
+- **Interlocks and an emergency stop.** Cross-instrument conditions ("no bias unless the stage is at temperature") are checked on fresh readings; anyone, including an agent, can stop the bench, and only a person can reset it.
+- **People approve the risky part.** Requests in an approval region wait for a person, who grants a time-limited lease rather than a one-off exception.
+- **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. `labframe verify` proves it wasn't edited.
+- **Rehearse, then run.** Any bench builds a simulated twin of itself, so an agent's plan is dry-run first: what would be refused, what needs approval, what the results should be.
+- **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
 
-## The workflow
+![Labframe dashboard](docs/img/dashboard.png)
 
-A project holds the longer-lived objective and working context. Individual runs record what happened on a particular attempt: a description, parameters or protocol snapshot, status, files, and results. Researchers can compare runs and use the accumulated context in analysis sessions rather than reconstructing it for every question.
-
-For example, when an experiment changes a control parameter, the useful record is not just the new output file. It also includes the changed setting, the baseline run, the observation, and any derived result. Labframe's Python context exporter packages those fields and identifies parameter and result differences between two runs. This is structured comparison, not a claim that the software determines causality.
-
-## Architecture and implementation
-
-**Python experiment workbench.** The run model stores identifiers, timestamps, experiment types, parameters, notes, tags, results, and references to raw and derived files. It also includes parent-run and comparison-group fields. A filesystem-backed manager organizes runs and project records as JSON. The context exporter produces a structured package containing run metadata, file information, optional result summaries, and comparisons.
-
-**Instrument-data pipeline.** A configurable Python sidecar loads a driver, polls it, and publishes telemetry over MQTT. Separate subscribers save measurements as NDJSON and perform streaming analysis. The FastAPI hub exposes data and assistant endpoints. The included random-meter driver supplies simulated readings; the analyzer implements online statistics, drift checks, and Isolation Forest anomaly detection.
-
-**Web research workspace.** The Next.js and TypeScript application adds project workspaces, experiment logs, run files, and persistent analysis sessions. Supabase provides authentication, database tables, and file storage. API routes create and retrieve runs, record uploaded-file metadata, and store session transcripts. A Python-to-web ingestion bridge is also implemented, alongside the newer web experiment-run model.
-
-**AI context and assistance.** OpenAI API integrations generate project structure, summarize runs, and support project conversations. The session route assembles project context with up to 20 recent runs, metrics, earlier analysis, and bounded excerpts of supported text files. Large files are skipped and excerpts are truncated. The separate experiment-run analysis route uses descriptions and file metadata, rather than reading the underlying measurement files. Several AI paths include heuristic or canned fallbacks when no API key is configured.
-
-## Engineering choices
-
-- **Keep context attached to the run.** Explicit fields for parameters, results, lineage, and file references make comparisons more inspectable than an unstructured chat history alone.
-- **Separate acquisition from downstream use.** MQTT lets the sidecar, storage process, and analyzer work as distinct components, without putting instrument-specific polling inside the web interface.
-- **Retain inspectable intermediate records.** JSON run metadata and NDJSON telemetry make the local pipeline easy to examine. The web layer adds shared database-backed workflows rather than replacing every local component at once.
-- **Bound what enters an AI session.** Selected runs and text excerpts give the assistant concrete context without treating every attached file as fully analyzed.
-
-## Current state
-
-Labframe is a prototype with substantial implementation across experiment tracking, telemetry, and the web workspace, not a finished laboratory operating system. The repository contains both an earlier local workbench and a newer Supabase-backed product layer; integration and reliability work remain, including a local run-serialization compatibility issue.
-
-The instrument pipeline is illustrated with a simulator. Broad hardware support and live-lab validation are not established, and the Rigol driver directory is a placeholder. The analyzer's maintenance scores are heuristics, not validated failure probabilities. AI outputs likewise need researcher review.
-
-This write-up covers the existing codebase. An end-to-end deployment has not been verified for this overview.
-
-## Repository guide
-
-- [workbench/](workbench/) — local run records and context export
-- [hub/](hub/) — FastAPI API, telemetry storage and analysis
-- [sidecars/](sidecars/) and [drivers/](drivers/) — polling and driver modules
-- [config/scope1.yaml](config/scope1.yaml) — simulated-meter configuration
-- [web/](web/) — Next.js workspace; see [web setup](web/README.md)
-
-## Local development
-
-These are development entry points, not a verified end-to-end deployment recipe. The Python hub and newer web workspace have separate setup requirements.
-
-### Python telemetry and workbench
-
-Use Python 3.10 or newer (the source uses modern union-type syntax), Git, and an MQTT broker running locally on port 1883. Anaconda is optional. From a checkout you have access to:
+## Try it in a minute (no hardware)
 
 ```bash
-git clone https://github.com/zackdonovan/lab-os.git
-cd lab-os
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-# Optional: set OPENAI_API_KEY in your local environment for API-backed AI features.
+git clone https://github.com/zackdonovan/lab-os.git && cd lab-os
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[server]"
+
+labframe demo          # an agent characterizes a diode on a simulated bench
+labframe serve         # browse the runs, ledgers, and plots at http://127.0.0.1:8000
 ```
 
-With the MQTT broker running, launch each process in a separate terminal with the same environment, from the repository root:
+The simulated bench is a physical model, not random numbers: a silicon diode on a Peltier stage, driven by a source-measure unit. It follows the Shockley equation with a temperature-dependent saturation current, so real analysis works on it. The demo's agent recovers the ideality factor (n ≈ 1.80) and the forward-voltage temperature coefficient (≈ −2.1 mV/K, as for silicon). What the demo does, entirely through the same tool calls an LLM would make:
+
+```
+  3. Rehearse the plan on the simulated twin first
+    -> rehearse_protocol(name="temperature_series", args={"temperatures_c": [15, 25, 35, 45], "stop_v": 0.95, ...})
+       would succeed: True; 168 actions over 159 s of bench time; 16 steps would need approval (max 0.95 V)
+       revising: the fit only needs 1 uA-1 mA, so stop at 0.80 V and stay under the approval threshold
+
+  4. The bench enforces its envelope, whatever the agent asks
+    -> set_instrument(name="smu", setting="voltage_v", value=1.4, reason="probe reverse-bias behaviour")
+       x safety_refused: voltage_v=1.4V exceeds the maximum 1.0V
+
+  5. Run it for real
+       dV/dT = -2.091 mV/K, ideality n = 1.8047, V(1 mA, 25 C) = 0.64037 V
+
+  6. Reproduce it
+       rerun run-...-0e0a: reproduced = True (dV/dT -2.091 -> -2.09 mV/K, tolerance 2%)
+
+  7. Stability check at 30 C (a drift fault is injected into the stage controller)
+       t+50s  stage 30.47 C  ALERT: stage.error_c = 0.4654 violates |error_c| > 0.3 for 4 readings
+    -> end_run(status="flagged", conclusion="Hypothesis rejected: the stage drifted out of tolerance ...")
+
+  8. Verify every ledger
+       run-...-32db: intact (160 events)
+```
+
+## Let Claude drive the bench
 
 ```bash
-# Simulated instrument readings
-PYTHONPATH=. python sidecars/generic_sidecar.py config/scope1.yaml
-
-# Persist telemetry as data/<date>/<device>.ndjson
-PYTHONPATH=. python hub/saver.py
-
-# Streaming analysis
-PYTHONPATH=. python hub/analyzer.py
-
-# Local API and dashboard
-uvicorn hub.api:app --reload --port 8002
+claude mcp add labframe -- labframe mcp --sim --store ~/.labframe
+labframe serve --store ~/.labframe     # watch live and approve requests
 ```
 
-- Dashboard: http://localhost:8002/
-- Assistant: http://localhost:8002/ai
-- API documentation: http://localhost:8002/docs
+Then ask Claude to characterize the diode. It discovers the instruments and their envelopes, opens a run with a hypothesis, rehearses, runs protocols, reacts to alerts, and ends with a conclusion, all recorded under its name. The MCP server is dependency-free JSON-RPC and is tested against the official MCP SDK client. See [examples/claude_mcp.md](examples/claude_mcp.md) for Claude Desktop and other clients; `labframe tools --format openai|anthropic` prints the tools for direct tool calling, and `POST /api/tools/<name>` runs them over HTTP.
 
-The simulator configuration uses top-level fields:
+## Concepts
 
-```yaml
-name: scope1
-driver: drivers.demo.random_meter
-poll_hz: 1.0
-mqtt_host: localhost
-mqtt_port: 1883
+### Instruments and envelopes
+
+```python
+from labframe import Bench, Channel, Instrument, Setting
+
+class LaserDriver(Instrument):
+    def channels(self):
+        return [Channel("optical_power_mw", "mW")]
+
+    def settings(self):
+        return [Setting("current_ma", "mA", minimum=0, maximum=120,
+                        max_step=10, approval_above=90, default=0)]
+
+    def apply(self, setting, value): ...   # talk to the device
+    def read(self): ...                    # return {"optical_power_mw": ...}
 ```
 
-The sidecar reads its broker settings from this YAML. The saver supports `MQTT_BROKER` for the host but uses port 1883; the analyzer currently uses localhost:1883. A global `MQTT_PORT` environment variable does not configure all components.
+The bench, not the driver, enforces the envelope. A refused request is logged and never reaches the device; an agent receives a structured `safety_refused` error with the rule and limit, so it can choose a valid value instead of retrying. Full example: [examples/custom_instrument.py](examples/custom_instrument.py).
 
-Useful API routes include `GET /latest`, `GET /history`, `GET /ai/insights`, `POST /chat`, and `GET /discover/visa`. Discovery code is not evidence of validated instrument-driver support.
+**SCPI instruments need no code.** Declare channels (queries) and settings (write templates plus envelopes) in YAML, and name a simulated twin for rehearsals: [examples/scpi_bench.yaml](examples/scpi_bench.yaml). It runs against a pyvisa-sim power supply in the tests; point `resource` at a real address to use hardware.
 
-### Web workspace
+### Runs and the ledger
 
-See [web/README.md](web/README.md) for local commands and environment variables. The Supabase-backed workflow requires project-specific authentication, database and storage configuration. Keep service-role keys, OpenAI keys and other secrets in local environment files, never in committed files.
+A run is a plain folder anyone can read:
 
-##  Contributing
+```
+.labframe/runs/run-20261215-011210-32db/
+  run.json          experiment, params, results, status, notes, lineage, bench snapshot
+  ledger.ndjson     hash-chained events: action.set / action.refused / approval.* / alert / protocol.* / tool.call / note
+  telemetry.ndjson  every reading taken during the run
+  data/*.csv        tables written by protocols
+```
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+```bash
+labframe runs                       # list
+labframe show 32db                  # params, results, recent ledger (any unambiguous part of an id works)
+labframe ledger 32db --type action. # every control action, with actor and reason
+labframe verify all                 # check every hash chain
+labframe compare 32db 0e0a          # parameter and result deltas
+labframe export 32db -o ctx.json    # context package for a person or a model
+```
 
-##  License
+### Protocols, rehearsal, and reruns
 
-The original project README declares the MIT License. The referenced `LICENSE` file is not present in this snapshot; a license file should be supplied by the maintainers. This documentation update does not change the licensing terms.
+Protocols are parameterized procedures that declare a JSON schema, so agents can discover and call them. Built in: `settle_temperature` (ramps within the step limit), `iv_curve` (sweep + Shockley fit), `temperature_series` (fits dV/dT), and `calibrate_temperature`, a closed loop (secant search on temperature around a bisection on voltage) that finds where the diode's forward voltage hits a target.
 
-##  Acknowledgments
+```bash
+labframe rehearse temperature_series stop_v=0.95   # dry run on the simulated twin
+labframe run calibrate_temperature target_v=0.63   # run it (in its own run)
+labframe rerun <run>                               # replay its protocols, check results agree within 2%
+```
 
-- **OpenAI**: For GPT integration and AI capabilities
-- **FastAPI**: For the web framework
-- **MQTT**: For real-time messaging
-- **VISA**: For instrument communication standards
+### Interlocks and emergency stop
 
-##  Support
+Interlocks block a setting unless a condition on another instrument's *fresh* reading holds, e.g. the SMU may not bias the diode while the stage is more than 2 C from its setpoint ([examples/sim_bench.yaml](examples/sim_bench.yaml)). `emergency_stop` (a tool agents can call, a dashboard button, and `Bench.emergency_stop()`) drives every instrument to its declared safe default and refuses all changes until a person resets the bench.
 
-For questions, issues, or contributions:
-- **Issues**: [GitHub Issues](https://github.com/zackdonovan/lab-os/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/zackdonovan/lab-os/discussions)
+### Approvals
 
+When an agent asks for a value above a setting's `approval_above`, the bench holds it and records an approval request. A person approves in the dashboard or with `labframe approve <id>`, which grants a 15-minute lease up to that value, so a sweep doesn't need one approval per point. Scripts and people acting directly are not gated by default (`approval_actors` controls who is).
+
+### Streaming analysis
+
+Every reading passes through an analyzer that knows about control actions (statistics restart and threshold rules wait out a settling time after a setting changes, so a sweep isn't an anomaly). It detects robust outliers, stuck sensors, and configurable threshold violations. Alerts go into the ledger, mark the run `flagged`, and are visible to agents through `get_alerts`. Simulated instruments accept injected faults (`drift`, `stuck`, `spikes`) to test that monitoring and agents respond.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Drivers["Agents and people"]
+    A["Claude / any MCP client"]
+    H["Dashboard and HTTP"]
+    P["Python and CLI"]
+  end
+  A -- MCP --> T["Tool surface"]
+  H --> T
+  T --> B
+  P --> B
+  B["Bench<br/>envelopes, approvals, rate limits,<br/>protocols, streaming analyzer"]
+  B --> S["Simulated instruments"]
+  B --> V["SCPI over VISA"]
+  B --> G["Legacy and custom drivers"]
+  B -. rehearse .-> TW["Simulated twin"]
+  B --> L[("Run store<br/>hash-chained ledger, telemetry, data")]
+  B --> K["Sinks: MQTT, web workspace ingest"]
+```
+
+| Module | What it does |
+|---|---|
+| [`labframe/instruments.py`](labframe/instruments.py) | `Instrument`, `Channel`, `Setting` (the safety envelope) |
+| [`labframe/bench.py`](labframe/bench.py) | The control point: envelopes, interlocks, emergency stop, approvals and leases, telemetry, runs, twins |
+| [`labframe/runs.py`](labframe/runs.py) | Run store and the hash-chained ledger |
+| [`labframe/sim.py`](labframe/sim.py) | Simulated clock, Peltier stage, SMU + diode physics, fault injection |
+| [`labframe/protocols.py`](labframe/protocols.py) | Settle, IV curve, temperature series, closed-loop calibration |
+| [`labframe/rehearsal.py`](labframe/rehearsal.py) | Rehearse on a twin; rerun and check reproducibility |
+| [`labframe/analysis.py`](labframe/analysis.py) | Streaming outlier / stuck / threshold detection |
+| [`labframe/agent/`](labframe/agent/) | Tool surface, MCP server, scripted reference agent |
+| [`labframe/scpi.py`](labframe/scpi.py), [`legacy.py`](labframe/legacy.py), [`sinks.py`](labframe/sinks.py) | SCPI-from-YAML, old-style drivers, MQTT and web forwarding |
+| [`labframe/server.py`](labframe/server.py) | HTTP API, live stream, dashboard |
+
+Where it's headed, and why: [docs/vision.md](docs/vision.md).
+
+## Status
+
+Labframe 0.1 is alpha. The core (envelopes, approvals, ledger, twins, protocols, MCP/HTTP/CLI, dashboard) is implemented and tested on the simulated bench and on a simulated SCPI instrument via pyvisa-sim; CI runs on Python 3.10–3.13. It has **not yet been validated on physical hardware**, approvals are held in memory by the serving process, and the envelope is a software safeguard: it complements, and never replaces, hardware interlocks and a lab's own safety rules.
+
+### The earlier prototype
+
+This repository also holds Labframe's first prototype, kept working and unchanged in role:
+
+- [`web/`](web/): Next.js + Supabase research workspace (projects, experiment runs, files, AI analysis sessions). See [web/README.md](web/README.md). `labframe.sinks.WebIngestSink` forwards run events to its ingest endpoint.
+- [`hub/`](hub/), [`sidecars/`](sidecars/), [`drivers/`](drivers/), [`workbench/`](workbench/): the original MQTT telemetry pipeline, FastAPI hub, and filesystem workbench. `labframe.legacy.LegacyDriver` runs its drivers on the new bench, `labframe.sinks.MqttSink` publishes in its topic format, and the new run store reads old workbench `run.json` files.
+
+## Development
+
+```bash
+pip install -e ".[dev]" mcp
+ruff check . && pytest -q
+```
+
+## License
+
+MIT (see [LICENSE](LICENSE)).

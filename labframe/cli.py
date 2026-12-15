@@ -1,0 +1,359 @@
+"""``labframe`` command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from labframe import __version__
+from labframe.bench import ApprovalRequired, Bench
+from labframe.instruments import SafetyError
+from labframe.runs import RunStore, compare_runs
+
+DEFAULT_STORE = os.environ.get("LABFRAME_STORE", ".labframe")
+
+
+def _bench(args: argparse.Namespace) -> Bench:
+    if getattr(args, "config", None):
+        return Bench.from_config(args.config, store=args.store)
+    return Bench.simulated(store=args.store, seed=getattr(args, "seed", 0))
+
+
+def _parse_kv(pairs: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for pair in pairs or []:
+        if "=" not in pair:
+            raise SystemExit(f"expected key=value, got {pair!r}")
+        k, v = pair.split("=", 1)
+        try:
+            out[k] = json.loads(v)
+        except json.JSONDecodeError:
+            out[k] = v
+    return out
+
+
+def _print(obj: Any) -> None:
+    print(json.dumps(obj, indent=2, default=str))
+
+
+def _ago(ts: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+# --- commands ---------------------------------------------------------------------------
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    from labframe.agent.scripted import ScriptedAgent, Transcript
+    from labframe.agent.tools import ToolDispatcher
+
+    store = Path(args.store)
+    bench = Bench.simulated(store=store, seed=args.seed)
+    print(f"Labframe {__version__} demo: an agent characterizes a diode on a simulated bench")
+    print(f"(stage + source-measure unit; physics model, simulated clock; records in {store}/runs)")
+    t0 = time.time()
+    agent = ScriptedAgent(ToolDispatcher(bench), Transcript(verbose=not args.quiet))
+    out = agent.run_study(with_fault=not args.no_fault)
+    print(f"\nDone in {time.time() - t0:.1f} s of wall time. Runs:")
+    for rid in out["runs"]:
+        r = bench.store.get(rid)
+        print(f"  {r.run_id}  {r.status:<9} {r.experiment:<30} alerts={r.alerts}")
+    print("\nNext:")
+    print(f"  labframe serve --store {store}      # browse runs, ledgers, and plots at http://127.0.0.1:8000")
+    print(f"  labframe show {out['main_run']} --store {store}")
+    print("  labframe mcp --sim                   # let Claude or any MCP client drive the bench")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    bench = _bench(args)
+    try:
+        out = bench.run_protocol(args.protocol, _parse_kv(args.arg), actor=f"human:{os.environ.get('USER', 'cli')}")
+    except ApprovalRequired as exc:
+        print(f"needs approval: {exc}", file=sys.stderr)
+        return 3
+    except SafetyError as exc:
+        print(f"refused by safety envelope: {exc}", file=sys.stderr)
+        return 2
+    _print({"run_id": out["run_id"], "results": out.get("results")})
+    return 0
+
+
+def cmd_rehearse(args: argparse.Namespace) -> int:
+    from labframe.rehearsal import rehearse
+
+    _print(rehearse(_bench(args), args.protocol, _parse_kv(args.arg)))
+    return 0
+
+
+def cmd_runs(args: argparse.Namespace) -> int:
+    store = RunStore(args.store)
+    runs = store.list(experiment=args.experiment)
+    if args.json:
+        _print([r.summary() for r in runs])
+        return 0
+    if not runs:
+        print(f"no runs in {store.root}. Try: labframe demo")
+        return 0
+    for r in runs[: args.limit]:
+        tag = f"  rerun of {r.rerun_of}" if r.rerun_of else ""
+        print(f"{r.run_id}  {_ago(r.created_at)}  {r.status:<9} {r.experiment:<30} alerts={r.alerts}{tag}")
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    store = RunStore(args.store)
+    run = store.get(args.run)
+    if args.json:
+        _print(run.to_dict())
+        return 0
+    v = store.verify(run.run_id)
+    print(f"{run.run_id}  {run.experiment}  [{run.status}]  ledger {'intact' if v['ok'] else 'BROKEN: ' + v['error']}")
+    if run.rerun_of:
+        print(f"rerun of {run.rerun_of}")
+    for n in run.notes:
+        print(f"  note: {n}")
+    if run.params:
+        print("params:  " + json.dumps(run.params, default=str))
+    if run.results:
+        print("results:")
+        for k, val in run.results.items():
+            print(f"  {k}: {json.dumps(val, default=str)}")
+    if run.files:
+        print("files:   " + ", ".join(run.files))
+    events = store.events(run.run_id)
+    print(f"ledger ({len(events)} events, last {min(len(events), args.tail)}):")
+    for e in events[-args.tail :]:
+        print("  " + _event_line(e))
+    return 0
+
+
+def _event_line(e: dict[str, Any]) -> str:
+    d = e["data"]
+    if e["type"] in ("action.set", "action.refused"):
+        s = f"{d['instrument']}.{d['setting']} = {d['value']}"
+        if e["type"] == "action.refused":
+            s += f"  REFUSED ({d.get('rule')})"
+    elif e["type"] == "alert":
+        s = d.get("message", "")
+    elif e["type"] == "note":
+        s = d.get("text", "")
+    elif e["type"].startswith("approval."):
+        s = f"{d.get('instrument')}.{d.get('setting')} = {d.get('value')}"
+    elif e["type"].startswith("protocol."):
+        s = d.get("name", d.get("protocol", ""))
+    else:
+        s = json.dumps(d, default=str)[:90]
+    return f"#{e['seq']:<4} {e['type']:<20} {e['actor']:<22} {s}"
+
+
+def cmd_ledger(args: argparse.Namespace) -> int:
+    store = RunStore(args.store)
+    for e in store.events(args.run, type_prefix=args.type):
+        print(json.dumps(e, default=str) if args.json else _event_line(e))
+    return 0
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    store = RunStore(args.store)
+    ids = [r.run_id for r in store.list()] if args.run == "all" else [store.resolve(args.run)]
+    bad = 0
+    for rid in ids:
+        v = store.verify(rid)
+        bad += not v["ok"]
+        print(f"{rid}: {'intact' if v['ok'] else 'BROKEN - ' + v['error']} ({v['events']} events)")
+    return 1 if bad else 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    store = RunStore(args.store)
+    _print(compare_runs(store.get(args.a), store.get(args.b)))
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    from labframe.context import export_context
+
+    pkg = export_context(RunStore(args.store), args.run, compare_to=args.compare_to)
+    text = json.dumps(pkg, indent=2, default=str)
+    if args.output:
+        Path(args.output).write_text(text)
+        print(f"wrote {args.output}")
+    else:
+        print(text)
+    return 0
+
+
+def cmd_rerun(args: argparse.Namespace) -> int:
+    from labframe.rehearsal import rerun
+
+    out = rerun(_bench(args), args.run, actor=f"human:{os.environ.get('USER', 'cli')}")
+    _print({k: out[k] for k in ("original", "rerun", "reproduced", "out_of_tolerance")})
+    return 0 if out["reproduced"] else 1
+
+
+def cmd_protocols(args: argparse.Namespace) -> int:
+    from labframe.protocols import list_protocols
+
+    for p in list_protocols():
+        props = ", ".join(p["args"].get("properties", {}))
+        print(f"{p['name']:<24} {p['description']}\n{'':<24} args: {props}")
+    return 0
+
+
+def cmd_tools(args: argparse.Namespace) -> int:
+    from labframe.agent.tools import ToolDispatcher
+
+    _print(ToolDispatcher(_bench(args)).schemas(args.format))
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from labframe.agent.mcp_server import McpServer
+    from labframe.agent.tools import ToolDispatcher
+
+    bench = _bench(args)
+    print(f"[labframe] MCP server on stdio for bench {bench.name!r}, store {bench.store.root}", file=sys.stderr)
+    McpServer(ToolDispatcher(bench)).serve()
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    try:
+        import uvicorn
+
+        from labframe.server import create_app
+    except ImportError:
+        print('the server needs extra packages: pip install "labframe[server]"', file=sys.stderr)
+        return 1
+    bench = _bench(args)
+    print(f"Labframe dashboard: http://{args.host}:{args.port}  (bench {bench.name!r}, store {bench.store.root})")
+    uvicorn.run(create_app(bench), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def _http(url: str, method: str = "GET", body: dict[str, Any] | None = None) -> Any:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    token = os.environ.get("LABFRAME_TOKEN")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read())
+
+
+def cmd_approvals(args: argparse.Namespace) -> int:
+    _print(_http(f"{args.url}/api/approvals?status=pending"))
+    return 0
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    action = "deny" if args.deny else "approve"
+    who = f"human:{os.environ.get('USER', 'cli')}"
+    _print(_http(f"{args.url}/api/approvals/{args.id}/{action}", "POST", {"by": who, "reason": args.reason}))
+    return 0
+
+
+# --- parser -------------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="labframe", description="Agent-native control plane for lab instruments.")
+    p.add_argument("--version", action="version", version=f"labframe {__version__}")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def add(name: str, fn: Any, help: str, bench: bool = False) -> argparse.ArgumentParser:
+        sp = sub.add_parser(name, help=help, description=help)
+        sp.set_defaults(fn=fn)
+        sp.add_argument("--store", default=DEFAULT_STORE, help=f"run store folder (default {DEFAULT_STORE}, or $LABFRAME_STORE)")
+        if bench:
+            sp.add_argument("--config", help="bench config YAML (default: the built-in simulated bench)")
+            sp.add_argument("--sim", action="store_true", help="use the built-in simulated bench (the default without --config)")
+            sp.add_argument("--seed", type=int, default=0)
+        return sp
+
+    sp = add("demo", cmd_demo, "Run the end-to-end agent demo on a simulated bench")
+    sp.add_argument("--seed", type=int, default=0)
+    sp.add_argument("--quiet", action="store_true")
+    sp.add_argument("--no-fault", action="store_true", help="skip the drift-fault stability check")
+
+    sp = add("run", cmd_run, "Run a protocol on the bench", bench=True)
+    sp.add_argument("protocol")
+    sp.add_argument("arg", nargs="*", help="protocol arguments as key=value (values parsed as JSON)")
+
+    sp = add("rehearse", cmd_rehearse, "Dry-run a protocol on the bench's simulated twin", bench=True)
+    sp.add_argument("protocol")
+    sp.add_argument("arg", nargs="*")
+
+    sp = add("runs", cmd_runs, "List runs")
+    sp.add_argument("--experiment")
+    sp.add_argument("--limit", type=int, default=50)
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("show", cmd_show, "Show a run: params, results, files, and recent ledger entries")
+    sp.add_argument("run")
+    sp.add_argument("--tail", type=int, default=15)
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("ledger", cmd_ledger, "Print a run's ledger")
+    sp.add_argument("run")
+    sp.add_argument("--type", help="only events whose type starts with this, e.g. action. or alert")
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("verify", cmd_verify, "Check that run ledgers are intact ('all' for every run)")
+    sp.add_argument("run")
+
+    sp = add("compare", cmd_compare, "Compare two runs")
+    sp.add_argument("a")
+    sp.add_argument("b")
+
+    sp = add("export", cmd_export, "Export a run's context package (JSON) for people or models")
+    sp.add_argument("run")
+    sp.add_argument("--compare-to")
+    sp.add_argument("-o", "--output")
+
+    sp = add("rerun", cmd_rerun, "Reproduce a run by replaying its protocols", bench=True)
+    sp.add_argument("run")
+
+    add("protocols", cmd_protocols, "List available protocols")
+
+    sp = add("tools", cmd_tools, "Print the agent tool schemas", bench=True)
+    sp.add_argument("--format", choices=["mcp", "openai", "anthropic"], default="mcp")
+
+    add("mcp", cmd_mcp, "Serve the bench to MCP clients (Claude, Cursor, ...) over stdio", bench=True)
+
+    sp = add("serve", cmd_serve, "Serve the dashboard and HTTP API", bench=True)
+    sp.add_argument("--host", default="127.0.0.1")
+    sp.add_argument("--port", type=int, default=8000)
+
+    sp = add("approvals", cmd_approvals, "List pending approval requests on a running server")
+    sp.add_argument("--url", default="http://127.0.0.1:8000")
+
+    sp = add("approve", cmd_approve, "Approve (or --deny) a pending request on a running server")
+    sp.add_argument("id")
+    sp.add_argument("--deny", action="store_true")
+    sp.add_argument("--reason")
+    sp.add_argument("--url", default="http://127.0.0.1:8000")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return int(args.fn(args) or 0)
+    except KeyError as exc:
+        print(f"error: {exc.args[0] if exc.args else exc}", file=sys.stderr)
+        return 1
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

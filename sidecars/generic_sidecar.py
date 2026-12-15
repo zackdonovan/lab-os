@@ -27,6 +27,7 @@ def main(config_path):
     try:
         while True:
             data = drv.poll()
+            data.setdefault("device", name)  # hub/saver.py and hub/analyzer.py key files and stats by device
             topic = f"lab/device/{name}/telemetry"
             client.publish(topic, payload=json.dumps(data))
             print(f"[sidecar] sent {data}")

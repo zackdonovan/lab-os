@@ -257,10 +257,14 @@ def on_message(c, u, msg):
         try:
             d = json.loads(payload)
         except json.JSONDecodeError:
-            # If JSON fails, try to eval the Python dict string (for backward compatibility)
+            # If JSON fails, accept a Python dict literal (for backward compatibility).
+            # ast.literal_eval only parses literals; eval() would run arbitrary code from the broker.
             try:
-                d = eval(payload)
-            except:
+                import ast
+                d = ast.literal_eval(payload)
+                if not isinstance(d, dict):
+                    raise ValueError("not a dict")
+            except Exception:
                 print(f"[AI Analyzer] Failed to parse message: {payload[:100]}")
                 return
         
