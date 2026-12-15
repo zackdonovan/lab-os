@@ -29,6 +29,7 @@ Resource strings::
 
 from __future__ import annotations
 
+import os
 import re
 import socket
 import threading
@@ -442,8 +443,8 @@ def parse_resource(resource: str) -> tuple[str, dict[str, Any]]:
     m = _VISA_ASRL.match(r)
     if m and not m.group(1).isdigit():
         return "serial", {"port": m.group(1)}
-    if re.match(r"^COM\d+$", r, re.IGNORECASE) or r.startswith("/dev/"):
-        return "serial", {"port": r}
+    if re.match(r"^COM\d+$", r, re.IGNORECASE) or r.startswith("/dev/") or (r.startswith("/") and os.path.exists(r)):
+        return "serial", {"port": r}  # a device node, or a symlink to one (udev rules, virtual rigs)
     return "visa", {"resource": r}
 
 
