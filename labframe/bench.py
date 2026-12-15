@@ -568,9 +568,9 @@ class Bench:
         """Reopen a faulted instrument's link, re-read its state, and clear the fault."""
         with self._lock:
             inst = self.instrument(name)
-            if hasattr(inst, "reconnect"):
-                inst.reconnect()
             try:
+                if hasattr(inst, "reconnect"):
+                    inst.reconnect()
                 values = inst.read()
                 inst.current_settings()
             except IO_ERRORS as exc:

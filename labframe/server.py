@@ -233,6 +233,22 @@ def create_app(bench: Bench, dispatcher: ToolDispatcher | None = None) -> FastAP
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from None
 
+    @app.post("/api/instruments/{name}/reconnect", dependencies=[Depends(_require_token)])
+    def reconnect(name: str, body: ResetRequest | None = None) -> Any:
+        """A person reconnects a faulted instrument after checking the hardware."""
+        from labframe.bench import InstrumentFault
+
+        body = body or ResetRequest()
+        by = body.by.strip() or DEFAULT_HUMAN
+        if not by.startswith("human"):
+            raise HTTPException(403, "only a person can reconnect an instrument")
+        if name not in bench.instruments:
+            raise HTTPException(404, f"no instrument {name!r}")
+        try:
+            return _clean(bench.reconnect(name, by=by))
+        except InstrumentFault as exc:
+            raise HTTPException(503, str(exc)) from None
+
     # --- agent tools ---------------------------------------------------------------------
     @app.get("/api/tools")
     def tool_list() -> Any:

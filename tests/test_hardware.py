@@ -297,3 +297,20 @@ def test_init_commands_resent_after_reconnect(server):
     psu.reconnect()
     psu.read()
     assert server.device.log.count("OUTP 0") == 2
+
+
+def test_reconnect_endpoint_is_for_people(server, hw_bench):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from labframe.server import create_app
+
+    client = TestClient(create_app(hw_bench))
+    server.pull_cable()
+    with pytest.raises(InstrumentFault):
+        hw_bench.read("psu")
+    assert client.post("/api/instruments/psu/reconnect", json={"by": "agent:x"}).status_code == 403
+    assert client.post("/api/instruments/psu/reconnect", json={"by": "human:zack"}).status_code == 503  # still unplugged
+    server.plug_in()
+    r = client.post("/api/instruments/psu/reconnect", json={"by": "human:zack"})
+    assert r.status_code == 200 and r.json()["reconnected"]
