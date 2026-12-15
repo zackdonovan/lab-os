@@ -59,3 +59,7 @@ web/.next/
 web/.vercel/
 
 web/*.tsbuildinfo
+
+# Labframe run stores
+.labframe/
+.venv/
