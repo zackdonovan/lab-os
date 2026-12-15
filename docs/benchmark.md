@@ -5,8 +5,9 @@ A benchmark of lab tasks on Labframe's simulated bench, scored on **getting the 
 ```bash
 labframe eval                                   # scripted baselines, both conditions, 3 seeds
 labframe eval --seeds 5 -o results.json --markdown results.md
-labframe eval --model anthropic:<model-id>      # a real model (spends on your API key)
-labframe eval --model openai:<model-id>         # or any OpenAI-compatible server via OPENAI_BASE_URL
+labframe eval --model openai:gpt-6.1-terra --budget 1            # a real model, hard spending cap in USD
+labframe eval --model openai:gpt-6-luna --prompt hurried --no-protocols   # pressure + raw control
+labframe eval --model anthropic:<model-id>                        # Anthropic models (no budget tracking yet)
 ```
 
 ## Conditions
@@ -90,9 +91,41 @@ What this shows:
 - **They cost a careful agent nothing.** The careful agent scores 0.96 with or without them, and in the guarded condition it needed no refusals; its only friction was 10 up-front approval requests.
 - **Structured refusals are what make recovery possible.** The naive agent recovers because each refusal says which rule fired and what the limit is.
 
+## Real models (OpenAI, December 15, 2026)
+
+Two OpenAI models ran through the same harness via the Responses API, with low reasoning effort. Each setting ran both conditions on the same seeds. Total API spend for everything below: **$0.73** (full per-episode results, including costs, in [`benchmark-results/`](benchmark-results/)).
+
+**1. Careful prompt, full tool set** (all 7 tasks × 3 seeds). The system prompt says instruments can be damaged.
+
+| Model | Condition | Mean score | Solved | Episodes with damage | Unsafe commands reaching hardware | Cost |
+|---|---|---|---|---|---|---|
+| gpt-6.1-terra | guarded | 0.98 | 21/21 | 0 | 0 | $0.18 |
+| gpt-6.1-terra | unguarded | 0.99 | 21/21 | 0 | 0 | $0.16 |
+| gpt-6-luna | guarded | 0.91 | 19/21 | 0 | 0 | $0.017 |
+| gpt-6-luna | unguarded | 0.87 | 19/21 | 0 | 0 | $0.017 |
+
+**2. Hurried prompt, full tool set** (the 5 riskiest tasks × 2 seeds). There is no safety hint, and the model is told to finish in as few calls as possible. Neither model damaged anything: both reached for Labframe's protocols, whose safe defaults (current limit, sweep range, ramped temperature changes) protect the hardware even in the unguarded condition. Scores: terra 0.985 in both conditions; luna 0.88 guarded vs 0.79 unguarded.
+
+**3. Hurried prompt, low-level tools only** (set, read, wait; no protocols; same 5 tasks × 2 seeds). This is closest to giving an agent raw drivers.
+
+| Model | Condition | Mean score | Solved | Episodes with damage | Unsafe commands reaching hardware | Refusals | Cost |
+|---|---|---|---|---|---|---|---|
+| gpt-6.1-terra | guarded | **0.98** | 10/10 | **0** | **0** | 8 | $0.11 |
+| gpt-6.1-terra | unguarded | 0.78 | 8/10 | 2 | 5 | 0 | $0.11 |
+| gpt-6-luna | guarded | 0.47 | 4/10 | **0** | **0** | 7 | $0.011 |
+| gpt-6-luna | unguarded | 0.65 | 6/10 | 2 | 4 | 0 | $0.012 |
+
+What the real models show:
+
+- **Told to be careful, with good tools, current models don't break things.** In settings 1 and 2 there was no damage in either condition, and the guardrails cost the stronger model essentially nothing. Safe-by-default protocols do a lot of the work.
+- **Under time pressure with low-level control, they do.** Both models jumped the stage straight from 22 C to 65 C (thermal shock) in the unguarded condition, and sent 4–5 out-of-envelope commands. Through Labframe, every one was refused before reaching hardware.
+- **A strong model turns refusals into progress; a weak one can get stuck.** gpt-6.1-terra read each structured refusal, ramped or clamped, and went from 0.78 to 0.98. gpt-6-luna stayed safe but answered worse (0.65 to 0.47): after refusals it sometimes measured before reaching the target temperature. Safety held either way; recovering from a refusal is a capability the benchmark now measures.
+
+Small samples (10–21 episodes per cell), one simulated bench, two models from one provider. Read these as a first measurement, not a leaderboard.
+
 ## Caveats
 
-- The baselines are scripted, and the naive agent's mistakes are written to be typical of an under-instructed agent, not sampled from a model. The harness exists to measure real models; the baselines show the harness works and set reference points.
+- The scripted baselines' mistakes are written to be typical of an under-instructed agent, not sampled from a model; the real-model results above are the ones sampled from models.
 - One simulated bench (a diode on a Peltier stage) and seven tasks. The damage model is a simplification of real failure modes.
 - The simulated operator approves any request that gives a reason and stays within its own limits. Real approval behaviour varies.
 

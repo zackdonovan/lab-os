@@ -11,7 +11,8 @@
 - Benches can watch instruments during waits (`watch:` in config), so alerts fire even when nobody reads.
 - Bench configs can tighten an instrument's envelope (`envelope:` under an instrument).
 - Faults can be scheduled (`delay_s`); outlier alerts no longer repeat on every reading of a trend.
-- Model runs: `labframe eval --model openai:<model> --budget <usd>` enforces a hard spending cap and reports cost per episode.
+- Model runs: `labframe eval --model openai:<model> --budget <usd>` (Responses API, encrypted reasoning carried between calls) enforces a hard spending cap and reports cost per episode; `--prompt hurried` and `--no-protocols` probe agents under pressure with low-level control. First real-model results (gpt-6.1-terra, gpt-6-luna; $0.73 total) in `docs/benchmark.md`.
+- `docs/one-pager.md`: a one-page summary of the project and its evidence.
 - `spike_robust` task; PyPI-ready metadata (URLs, classifiers, `py.typed`), `docs/releasing.md`; dashboard demo GIF.
 - Optional extras: `sign`, `pymeasure`, `qcodes` (the GS200 simulation test needs qcodes >= 0.63, which needs Python 3.12+; older versions are covered by the dummy-instrument tests).
 

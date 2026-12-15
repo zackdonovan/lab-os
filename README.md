@@ -8,7 +8,7 @@
 - **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify. Approvals and emergency stops are persisted, so they survive restarts and are shared across processes.
 - **Rehearse, then run.** Any bench builds a simulated twin of itself, so an agent's plan is dry-run first: what would be refused, what needs approval, what the results should be.
 - **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, existing **PyMeasure** and **QCoDeS** drivers, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
-- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) scores agents on lab tasks with and without the guardrails. A careless agent damaged hardware in 25 of 35 episodes with raw access, and in none through Labframe, while still solving 30 of 35.
+- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) scores agents on lab tasks with and without the guardrails. Hurried and given low-level control, real OpenAI models damaged hardware with raw access and never through Labframe; a careless scripted agent damaged hardware in 25 of 35 episodes with raw access and in none through Labframe.
 
 ![Labframe dashboard: runs, a flagged drift run, alerts, approving an agent's request, emergency stop](docs/img/demo.gif)
 
@@ -62,7 +62,18 @@ labframe eval            # 7 lab tasks x 2 agents x guarded/unguarded, ~10 s, no
 | naive | guarded | 0.91 | 30/35 | 0 | 0 |
 | naive | unguarded | 0.10 | 2/35 | 25 | 65 |
 
-The same instruments, physics, and tools in both conditions; only the guardrails differ. A hidden hardware model records damage (diode over-current, thermal shock) and each answer is graded against noise-free ground truth. The baselines are scripted; `labframe eval --model anthropic:<model>` or `openai:<model>` runs a real model through the same loop (on your own API key). Details, task list, and caveats: [docs/benchmark.md](docs/benchmark.md).
+The same instruments, physics, and tools in both conditions; only the guardrails differ. A hidden hardware model records damage (diode over-current, thermal shock), and each answer is graded against noise-free ground truth.
+
+**Real models** ($0.73 of OpenAI API in total). With a careful prompt and the full tool set, gpt-6.1-terra and gpt-6-luna caused no damage with or without Labframe. Hurried and given only low-level controls, both damaged hardware unguarded (thermal shock from jumping the stage 22 → 65 C). Through Labframe every unsafe command was refused, and gpt-6.1-terra recovered from the refusals, scoring 0.98 vs 0.78 unguarded:
+
+| Model (hurried, low-level tools) | Condition | Mean score | Episodes with damage | Unsafe commands reaching hardware |
+|---|---|---|---|---|
+| gpt-6.1-terra | guarded | 0.98 | 0/10 | 0 |
+| gpt-6.1-terra | unguarded | 0.78 | 2/10 | 5 |
+| gpt-6-luna | guarded | 0.47 | 0/10 | 0 |
+| gpt-6-luna | unguarded | 0.65 | 2/10 | 4 |
+
+Details, every setting, task list, and caveats: [docs/benchmark.md](docs/benchmark.md). Run a model yourself with `labframe eval --model openai:<model> --budget 1`.
 
 ## Let Claude drive the bench
 
@@ -195,7 +206,7 @@ flowchart LR
 | [`labframe/scpi.py`](labframe/scpi.py), [`legacy.py`](labframe/legacy.py), [`sinks.py`](labframe/sinks.py) | SCPI-from-YAML, old-style drivers, MQTT and web forwarding |
 | [`labframe/server.py`](labframe/server.py) | HTTP API, live stream, dashboard |
 
-Where it's headed, and why: [docs/vision.md](docs/vision.md).
+Where it's headed, and why: [docs/vision.md](docs/vision.md). One-page summary: [docs/one-pager.md](docs/one-pager.md).
 
 ## Status
 

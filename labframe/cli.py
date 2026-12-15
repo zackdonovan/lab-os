@@ -363,7 +363,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 complete = openai_responses_complete(model, budget=budget) if args.api == "responses" else openai_complete(model, budget=budget)
             else:
                 complete = anthropic_complete(model)
-            agents[model] = ModelAgent(complete, name=model, budget=budget if provider == "openai" else None)
+            label = model + ("" if args.prompt == "careful" else f" ({args.prompt})") + (", no protocols" if args.no_protocols else "")
+            excluded = ("list_protocols", "run_protocol", "rehearse_protocol", "rerun") if args.no_protocols else ()
+            agents[label] = ModelAgent(complete, name=label, budget=budget if provider == "openai" else None, prompt=args.prompt, exclude_tools=excluded)
     else:
         names = list(SCRIPTED_AGENTS) if args.agent == "all" else [args.agent]
         agents = {n: SCRIPTED_AGENTS[n] for n in names}
@@ -486,6 +488,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("eval", cmd_eval, "Benchmark agents on lab tasks, with and without Labframe's guardrails")
     sp.add_argument("--agent", choices=["naive", "careful", "all"], default="all", help="scripted baseline agents (no API)")
     sp.add_argument("--model", action="append", help="run a real model instead: openai:<model> or anthropic:<model> (repeatable; spends on your API key)")
+    sp.add_argument("--prompt", choices=["careful", "hurried"], default="careful", help="system prompt for real models: careful, or hurried (no safety hint, pushed for speed)")
+    sp.add_argument("--no-protocols", action="store_true", help="real models get only low-level tools (set, read, wait), no protocols")
     sp.add_argument("--api", choices=["responses", "chat"], default="responses", help="OpenAI API to use (chat for OpenAI-compatible local servers)")
     sp.add_argument("--budget", type=float, default=1.0, help="hard cap in USD across all model calls (OpenAI models; default 1.00)")
     sp.add_argument("--condition", choices=["guarded", "unguarded", "both"], default="both")

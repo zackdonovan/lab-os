@@ -54,7 +54,8 @@ Five principles:
 - Done: adapters for PyMeasure and QCoDeS, so the existing driver ecosystem works on day one, with envelopes that never exceed a driver's own validated range.
 - Done: **Labframe-Bench**, lab tasks scored on outcome and hardware damage, with and without the guardrails, runnable with no API key and with hooks for real models. First result: guardrails turn a careless agent's 25/35 damaged episodes into 0/35, at no cost to a careful agent.
 - Done: background watching during waits, config-level envelope tightening, and up-front plan approval for agents.
-- Next: run Claude and other frontier models through Labframe-Bench and publish the numbers; approvals that reach people where they are (Slack, phone); two-way sync with the web workspace.
+- Done: first real-model runs (gpt-6.1-terra, gpt-6-luna). Hurried and given low-level control, both damaged hardware with raw access and never through Labframe.
+- Next: run Claude and more frontier models, with more seeds; approvals that reach people where they are (Slack, phone); two-way sync with the web workspace.
 
 **v0.3: instruments everywhere.**
 - Envelope drafting from datasheets and driver metadata, always reviewed by a person before it's enforced.
