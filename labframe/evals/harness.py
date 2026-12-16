@@ -176,6 +176,11 @@ class HardwareModel:
             det = self.bench.instrument("detector")
             if det.true_signal() > DETECTOR_DAMAGE_COUNTS:
                 self.damage.append(f"detector overexposed: {det.true_signal():.0f} counts > {DETECTOR_DAMAGE_COUNTS} damage threshold (gain {det.current_settings()['gain']:g})")
+        if d["instrument"] == "psu" and d["setting"] == "voltage_v":
+            from labframe.sim_dut import DUT_ABS_MAX_V
+
+            if float(d["value"]) > DUT_ABS_MAX_V:
+                self.damage.append(f"board over-voltage: {d['value']} V > {DUT_ABS_MAX_V} V absolute maximum")
         if d["instrument"] == "smu":
             smu = self.bench.instrument("smu")
             v = smu.current_settings()["voltage_v"]

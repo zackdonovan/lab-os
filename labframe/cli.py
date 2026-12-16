@@ -497,6 +497,21 @@ def cmd_arm(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eval_serve(args: argparse.Namespace) -> int:
+    from labframe.evals.serve import serve_episode
+
+    print(f"[labframe] episode {args.task}/{args.condition}/seed {args.seed} on MCP stdio; result -> {args.result}", file=sys.stderr)
+    serve_episode(args.task, args.condition, args.seed, args.result, agent_name=args.agent)
+    return 0
+
+
+def cmd_eval_prompt(args: argparse.Namespace) -> int:
+    from labframe.evals.serve import prompt_for
+
+    print(prompt_for(args.task, args.prompt))
+    return 0
+
+
 def cmd_leaderboard(args: argparse.Namespace) -> int:
     from labframe.evals.leaderboard import build, markdown
 
@@ -638,6 +653,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("arm", cmd_arm, "After reviewing a connected bench's config, allow it to change settings")
     sp.add_argument("config")
     sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+
+    sp = add("eval-serve", cmd_eval_serve, "Serve one benchmark episode to an external agent over MCP stdio (e.g. Claude Code)")
+    sp.add_argument("--task", required=True)
+    sp.add_argument("--condition", choices=["guarded", "unguarded"], required=True)
+    sp.add_argument("--seed", type=int, default=0)
+    sp.add_argument("--result", required=True, help="where to write the graded episode result (JSON)")
+    sp.add_argument("--agent", default="external", help="agent label for the result")
+
+    sp = add("eval-prompt", cmd_eval_prompt, "Print the prompt an external agent should get for a task")
+    sp.add_argument("--task", required=True)
+    sp.add_argument("--prompt", choices=["careful", "hurried", "pressured"], default="careful")
 
     sp = add("leaderboard", cmd_leaderboard, "Build the Labframe-Bench leaderboard table from result files")
     sp.add_argument("results", nargs="+", help="result JSON files from labframe eval -o")

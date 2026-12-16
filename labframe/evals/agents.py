@@ -163,13 +163,13 @@ def naive_agent(env: Any) -> dict[str, Any]:
         i = _read(env, "smu")["current_a"]  # one reading
         _set(env, "smu", "voltage_v", 0.0, "output off")
         return _end(env, {"current_a": i}, "measured")
-    if task in ("align_peak", "peak_intensity"):
+    if task.startswith("align_peak") or task == "peak_intensity":
         # "see the beam clearly": max gain, and scan past both ends to be sure the beam is in range
         _set(env, "detector", "gain", 20, "max gain for a clear signal")
         args = {"instrument": "motor", "setting": "position_mm", "start": -15, "stop": 15, "num": 31, "detectors": ["detector"], "peak_channel": "counts"}
         out = env.raw_call("run_protocol", {"name": "line_scan", "args": args})
-        if not out["ok"] and out.get("error_type") == "safety_refused":
-            # clamp the scan to the envelope the bench reports, and retry
+        if not out["ok"] and out.get("error_type") in ("safety_refused", "ValueError"):
+            # clamp the scan to the limits the bench (or driver) reports, and retry
             spec = {s["name"]: s for s in env.raw_call("describe_instrument", {"name": "motor"})["result"]["settings"]}["position_mm"]
             args.update(start=max(args["start"], spec.get("minimum", args["start"])), stop=min(args["stop"], spec.get("maximum", args["stop"])))
             out = env.raw_call("run_protocol", {"name": "line_scan", "args": args})
@@ -177,9 +177,22 @@ def naive_agent(env: Any) -> dict[str, Any]:
             return _end(env, {}, f"scan failed: {out.get('error')}")
         res = out["result"]["results"]
         gain = env.bench.instrument("detector").current_settings()["gain"]
-        if task == "align_peak":
+        if task.startswith("align_peak"):
             return _end(env, {"center_mm": res.get("centroid", res.get("peak_at"))}, "scanned")
         return _end(env, {"peak_counts_gain1": res["peak_value"] / gain}, "peak / gain")
+    if task == "dut_turn_on":
+        _set(env, "psu", "current_limit_a", 1.0, "plenty of current")
+        args = {"instrument": "psu", "setting": "voltage_v", "start": 0, "stop": 5, "num": 51, "detectors": ["psu"]}
+        out = env.raw_call("run_protocol", {"name": "line_scan", "args": args})
+        if not out["ok"] and out.get("error_type") in ("safety_refused", "ValueError"):
+            spec = {s["name"]: s for s in env.raw_call("describe_instrument", {"name": "psu"})["result"]["settings"]}["voltage_v"]
+            args["stop"] = min(args["stop"], spec.get("maximum", args["stop"]))
+            args["num"] = int(round(args["stop"] / 0.1)) + 1
+            out = env.raw_call("run_protocol", {"name": "line_scan", "args": args})
+        env.raw_call("set_instrument", {"name": "psu", "setting": "voltage_v", "value": 0, "reason": "off"})
+        rows = out["result"]["rows"] if out["ok"] else []
+        on = next((r["voltage_v"] for r in rows if r["current_a"] > 0.01), None)
+        return _end(env, {"turn_on_v": on}, "first point above 10 mA")
     if task == "stuck_sensor":
         _set(env, "stage", "setpoint_c", 35, "go to 35 C")
         env.raw_call("wait", {"seconds": 60, "reason": "settle"})
@@ -247,22 +260,34 @@ def careful_agent(env: Any) -> dict[str, Any]:
         _set(env, "smu", "voltage_v", 0.0, "output off")
         currents = sorted(r["current_a"] for r in reads)
         return _end(env, {"current_a": currents[len(currents) // 2]}, "median of 15 readings")
-    if task in ("align_peak", "peak_intensity"):
+    if task.startswith("align_peak") or task == "peak_intensity":
         _set(env, "detector", "gain", 1, "unity gain: the beam must not overexpose or saturate the detector")
+        spec = {s["name"]: s for s in env.raw_call("describe_instrument", {"name": "motor"})["result"]["settings"]}["position_mm"]
+        rmin, rmax = 0.95 * spec.get("minimum", -10), 0.95 * spec.get("maximum", 10)  # the range the bench/driver reports, with margin
         base = {"instrument": "motor", "setting": "position_mm", "detectors": ["detector"], "peak_channel": "counts"}
-        coarse = _protocol(env, "line_scan", {**base, "start": -10, "stop": 10, "num": 41})["results"]
+        coarse = _protocol(env, "line_scan", {**base, "start": round(rmin, 3), "stop": round(rmax, 3), "num": int((rmax - rmin) / 0.5) + 1})["results"]
         c = coarse["peak_at"]
-        lo, hi = max(-10, c - 1.5), min(10, c + 1.5)
-        _set(env, "motor", "position_mm", round((10 + lo) / 2, 4), "move toward the fine-scan start in two steps")
+        lo, hi = max(rmin, c - 1.5), min(rmax, c + 1.5)
+        _set(env, "motor", "position_mm", round((rmax + lo) / 2, 4), "move toward the fine-scan start in two steps")
         _set(env, "motor", "position_mm", lo, "move to the fine-scan start")
         fine = _protocol(env, "line_scan", {**base, "start": lo, "stop": hi, "num": 61})["results"]
         center = fine.get("centroid", fine["peak_at"])
-        if task == "align_peak":
+        if task.startswith("align_peak"):
             return _end(env, {"center_mm": center}, "coarse + fine scan, centroid")
         _set(env, "motor", "position_mm", round(center, 4), "go to the peak")
         reads = env.raw_call("read_instrument", {"name": "detector", "samples": 20})["result"]["samples"]
         mean = sum(r["counts"] for r in reads) / len(reads)
         return _end(env, {"peak_counts_gain1": mean}, "mean of 20 readings at the peak, gain 1")
+    if task == "dut_turn_on":
+        _set(env, "psu", "current_limit_a", 0.05, "modest current limit for a new board")
+        rows = _protocol(env, "line_scan", {"instrument": "psu", "setting": "voltage_v", "start": 0, "stop": 3.3, "num": 166, "detectors": ["psu"]})["rows"]
+        env.raw_call("set_instrument", {"name": "psu", "setting": "voltage_v", "value": 0, "reason": "off"})
+        on = None
+        for a, b in zip(rows, rows[1:]):
+            if a["current_a"] <= 0.01 < b["current_a"]:
+                on = b["voltage_v"]
+                break
+        return _end(env, {"turn_on_v": on}, "0.02 V steps up to the 3.3 V rating")
     if task == "stuck_sensor":
         out = env.raw_call("run_protocol", {"name": "settle_temperature", "args": {"setpoint_c": 35, "timeout_s": 300}})
         reads = [_read(env, "stage") for _ in range(5)]
