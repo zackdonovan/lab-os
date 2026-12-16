@@ -34,6 +34,7 @@ from labframe.analysis import DEFAULT_SIM_RULES, StreamAnalyzer, rules_from_conf
 from labframe.instruments import Instrument, SafetyError
 from labframe.runs import Run, RunStore
 from labframe.sim import RealClock, SimClock, SimInstrument
+from labframe.state import Approval, BenchState
 
 APPROVAL_LEASE_S = 15 * 60
 
@@ -47,34 +48,6 @@ class ApprovalRequired(Exception):
             f"(request {approval.id}); ask them to approve it, then retry"
         )
         self.approval = approval
-
-
-@dataclass
-class Approval:
-    id: str
-    instrument: str
-    setting: str
-    value: float
-    actor: str
-    reason: str | None
-    created_at: float
-    status: str = "pending"  # pending | approved | denied | expired
-    decided_by: str | None = None
-    decided_at: float | None = None
-    expires_at: float | None = None
-    run_id: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass
-class _Lease:
-    instrument: str
-    setting: str
-    up_to: float
-    expires_at: float
-    approval_id: str
 
 
 @dataclass
@@ -125,6 +98,7 @@ def default_sim_config(seed: int = 0) -> dict[str, Any]:
             "smu": {"driver": "labframe.sim:SourceMeter", "links": {"thermal_link": "stage"}},
         },
         "rules": [asdict(r) for r in DEFAULT_SIM_RULES],
+        "watch": {"stage": 5.0},
         "interlocks": [
             {
                 "block_device": "smu",
@@ -137,6 +111,13 @@ def default_sim_config(seed: int = 0) -> dict[str, Any]:
             }
         ],
     }
+
+
+def _load_signer(key_path: str | None) -> Any:
+    """A signer from the config's ``signing_key`` or ``$LABFRAME_SIGNING_KEY`` (None if neither)."""
+    from labframe.signing import Signer, default_signer
+
+    return Signer.load(key_path) if key_path else default_signer()
 
 
 def _import(spec: str) -> Any:
@@ -160,6 +141,8 @@ def build_instruments(config: dict[str, Any], clock: Any) -> dict[str, Instrumen
             options.setdefault("seed", seed + idx)
             options.setdefault("clock", clock)
         out[name] = cls(name, **options)
+        if spec.get("envelope"):
+            out[name].set_envelope_overrides(spec["envelope"])
     return out
 
 
@@ -176,6 +159,8 @@ class Bench:
         approval_actors: tuple[str, ...] = ("agent",),
         approval_mode: str = "enforce",
         interlocks: list[Interlock] | None = None,
+        signer: Any = None,
+        watch: dict[str, float] | None = None,
     ):
         self.instruments = instruments
         self.store = store if isinstance(store, RunStore) else RunStore(store)
@@ -186,15 +171,23 @@ class Bench:
         self.approval_actors = approval_actors
         self.approval_mode = approval_mode  # "enforce", or "record" on rehearsal twins
         self.active_run: Run | None = None
-        self._approvals: dict[str, Approval] = {}
-        self._leases: list[_Lease] = []
+        self.state = BenchState(self.store.root)
+        self.recovered = self.store.recover_interrupted()
         self._last_set: dict[tuple[str, str], float] = {}
         self._alerts: list[dict[str, Any]] = []
         self._subscribers: list[Callable[[dict[str, Any]], None]] = []
         self._lock = threading.RLock()
         self.interlocks = list(interlocks or [])
-        self.stopped: dict[str, Any] | None = None  # set by emergency_stop until reset
+        self.signer = signer
+        self.watch = {k: float(v) for k, v in (watch or {}).items() if float(v) > 0}
+        self._last_watch: dict[str, float] = {}
         self._last_reading: dict[str, dict[str, float]] = {}
+
+    @property
+    def stopped(self) -> dict[str, Any] | None:
+        """Emergency-stop state, shared through the store, so it survives restarts and other processes see it."""
+        self.state.sync()
+        return self.state.stopped
 
     # --- construction ---------------------------------------------------------
     @classmethod
@@ -211,13 +204,18 @@ class Bench:
             clock=clock,
             analyzer=StreamAnalyzer(rules=rules),
             interlocks=[Interlock(**i) for i in config.get("interlocks", [])],
+            signer=_load_signer(config.get("signing_key")),
+            watch=config.get("watch"),
             config=config,
             name=config.get("name", "bench"),
         )
 
     @classmethod
-    def simulated(cls, store: RunStore | str | Path = ".labframe", seed: int = 0) -> Bench:
-        return cls.from_config(default_sim_config(seed), store=store)
+    def simulated(cls, store: RunStore | str | Path = ".labframe", seed: int = 0, signing_key: str | None = None) -> Bench:
+        cfg = default_sim_config(seed)
+        if signing_key:
+            cfg["signing_key"] = signing_key
+        return cls.from_config(cfg, store=store)
 
     def twin(self, store: RunStore | str | Path | None = None) -> Bench:
         """A simulated copy of this bench in its current state, for rehearsals.
@@ -326,7 +324,21 @@ class Bench:
         if seconds < 0 or seconds > 24 * 3600:
             raise ValueError("wait must be between 0 s and 24 h")
         self._log("action.wait", {"seconds": seconds, "reason": reason}, actor=actor)
-        self.clock.sleep(seconds)
+        if not self.watch:
+            self.clock.sleep(seconds)
+            return
+        # Keep watching instruments while the caller idles, so alerts fire even if nobody reads.
+        step = min(self.watch.values())
+        remaining = seconds
+        while remaining > 1e-9:
+            dt = min(step, remaining)
+            self.clock.sleep(dt)
+            remaining -= dt
+            now = self.clock.now()
+            for name, every in self.watch.items():
+                if now - self._last_watch.get(name, float("-inf")) >= every - 1e-9:
+                    self._last_watch[name] = now
+                    self.read(name, actor="watch")
 
     # --- control -------------------------------------------------------------------
     def set(self, name: str, setting: str, value: float, actor: str = "script", reason: str | None = None) -> dict[str, Any]:
@@ -342,11 +354,12 @@ class Bench:
             now = self.clock.now()
             attempt = {"instrument": name, "setting": setting, "value": value, "previous": current, "reason": reason}
             try:
-                if self.stopped is not None:
+                stopped = self.stopped
+                if stopped is not None:
                     raise SafetyError(
-                        f"the bench is emergency-stopped ({self.stopped['reason']}); a person must reset it first",
+                        f"the bench is emergency-stopped ({stopped['reason']}); a person must reset it first",
                         rule="emergency_stop",
-                        details=self.stopped,
+                        details=stopped,
                     )
                 spec.check(value, current)
                 self._check_interlocks(name, setting, float(value))
@@ -373,13 +386,17 @@ class Bench:
             return {"status": "applied", **attempt, "unit": spec.unit}
 
     def _lease_allows(self, name: str, setting: str, value: float, now: float) -> bool:
-        return any(
-            lease.instrument == name and lease.setting == setting and value <= lease.up_to + 1e-12 and now < lease.expires_at
-            for lease in self._leases
-        )
+        self.state.sync()
+        return self.state.lease_allows(name, setting, value, now)
+
+    def _record_state(self, type: str, data: dict[str, Any], actor: str) -> None:
+        """Persist a safety decision in the bench ledger, and mirror it into the active run's."""
+        self.state.record(type, data, actor=actor, ts=self.clock.now())
+        self._log(type, data, actor=actor)
 
     def _request_approval(self, name: str, setting: str, value: float, actor: str, reason: str | None, now: float) -> Approval:
-        for a in self._approvals.values():
+        self.state.sync()
+        for a in self.state.approvals.values():
             if a.status == "pending" and (a.instrument, a.setting) == (name, setting) and value <= a.value:
                 return a
         approval = Approval(
@@ -392,34 +409,52 @@ class Bench:
             created_at=now,
             run_id=self.active_run.run_id if self.active_run else None,
         )
-        self._approvals[approval.id] = approval
-        self._log("approval.requested", approval.to_dict(), actor=actor)
-        return approval
+        self._record_state("approval.requested", approval.to_dict(), actor=actor)
+        return self.state.approvals[approval.id]
+
+    def request_approval(self, name: str, setting: str, value: float, actor: str = "agent", reason: str | None = None) -> dict[str, Any]:
+        """Ask for approval of a value ahead of time, without applying anything.
+
+        Lets an agent get a whole plan approved (e.g. a sweep up to 0.9 V) before it starts,
+        instead of being interrupted mid-run. Raises :class:`ApprovalRequired` while pending.
+        """
+        with self._lock:
+            spec = self.instrument(name).setting(setting)
+            spec.check(value, None)  # range only; the step limit applies when it's actually set
+            now = self.clock.now()
+            if not spec.needs_approval(float(value)) or actor.split(":")[0] not in self.approval_actors:
+                return {"status": "not_needed", "instrument": name, "setting": setting, "value": value}
+            if self._lease_allows(name, setting, float(value), now):
+                return {"status": "approved", "instrument": name, "setting": setting, "value": value}
+            raise ApprovalRequired(self._request_approval(name, setting, float(value), actor, reason, now))
 
     def approvals(self, status: str | None = "pending") -> list[dict[str, Any]]:
-        return [a.to_dict() for a in self._approvals.values() if status is None or a.status == status]
+        self.state.sync()
+        return [a.to_dict() for a in self.state.approvals.values() if status is None or a.status == status]
+
+    def _pending(self, approval_id: str) -> Approval:
+        self.state.sync()
+        a = self.state.approvals[approval_id]
+        if a.status != "pending":
+            raise ValueError(f"approval {approval_id} is already {a.status}")
+        return a
 
     def approve(self, approval_id: str, by: str = "human", lease_s: float = APPROVAL_LEASE_S) -> dict[str, Any]:
         with self._lock:
             self._require_person(by)
-            a = self._approvals[approval_id]
-            if a.status != "pending":
-                raise ValueError(f"approval {approval_id} is already {a.status}")
+            a = self._pending(approval_id)
             now = self.clock.now()
-            a.status, a.decided_by, a.decided_at, a.expires_at = "approved", by, now, now + lease_s
-            self._leases.append(_Lease(a.instrument, a.setting, a.value, a.expires_at, a.id))
-            self._log("approval.granted", a.to_dict(), actor=by)
-            return a.to_dict()
+            data = {**a.to_dict(), "status": "approved", "decided_by": by, "decided_at": now, "expires_at": now + lease_s}
+            self._record_state("approval.granted", data, actor=by)
+            return self.state.approvals[approval_id].to_dict()
 
     def deny(self, approval_id: str, by: str = "human", reason: str | None = None) -> dict[str, Any]:
         with self._lock:
             self._require_person(by)
-            a = self._approvals[approval_id]
-            if a.status != "pending":
-                raise ValueError(f"approval {approval_id} is already {a.status}")
-            a.status, a.decided_by, a.decided_at = "denied", by, self.clock.now()
-            self._log("approval.denied", {**a.to_dict(), "why": reason}, actor=by)
-            return a.to_dict()
+            a = self._pending(approval_id)
+            data = {**a.to_dict(), "status": "denied", "decided_by": by, "decided_at": self.clock.now(), "why": reason}
+            self._record_state("approval.denied", data, actor=by)
+            return self.state.approvals[approval_id].to_dict()
 
     def _check_interlocks(self, name: str, setting: str, value: float) -> None:
         for lock in self.interlocks:
@@ -438,20 +473,21 @@ class Bench:
     def emergency_stop(self, actor: str = "human", reason: str = "emergency stop") -> dict[str, Any]:
         """Drive every instrument to its safe defaults and refuse all changes until :meth:`reset`.
 
-        Anyone (including an agent) may stop the bench; only a person may reset it.
+        Anyone (including an agent) may stop the bench; only a person may reset it. The stop
+        is persisted, so a bench restarted on the same store comes back stopped.
         """
         with self._lock:
+            stop = {"by": actor, "reason": reason, "at": self.clock.now()}
+            # Record the stop first: even if driving instruments to safety fails, the bench refuses changes.
+            self._record_state("bench.emergency_stop", stop, actor=actor)
             applied = self.safe_state(actor=actor, reason=reason)
-            self.stopped = {"by": actor, "reason": reason, "at": self.clock.now()}
-            self._log("bench.emergency_stop", {**self.stopped, "applied": applied}, actor=actor)
-            return {"stopped": True, **self.stopped, "applied": applied}
+            return {"stopped": True, **stop, "applied": applied}
 
     def reset(self, by: str = "human") -> dict[str, Any]:
         with self._lock:
             self._require_person(by, "reset an emergency stop")
             was = self.stopped
-            self.stopped = None
-            self._log("bench.reset", {"was": was}, actor=by)
+            self._record_state("bench.reset", {"was": was}, actor=by)
             return {"stopped": False, "was": was}
 
     def _require_person(self, by: str, what: str = "decide approvals") -> None:
@@ -464,12 +500,17 @@ class Bench:
         applied = []
         with self._lock:
             for name, inst in self.instruments.items():
-                for spec in inst.settings():
+                for spec in inst.envelope_settings():
                     if spec.default is None:
                         continue
-                    inst.apply(spec.name, spec.default)
-                    self.analyzer.setting_changed(name, self.clock.now())
-                    applied.append({"instrument": name, "setting": spec.name, "value": spec.default})
+                    entry: dict[str, Any] = {"instrument": name, "setting": spec.name, "value": spec.default}
+                    try:  # one failing instrument must not keep the others from reaching safety
+                        inst.apply(spec.name, spec.default)
+                        self.analyzer.setting_changed(name, self.clock.now())
+                    except Exception as exc:
+                        logger.exception("safe state: %s.%s failed", name, spec.name)
+                        entry["error"] = f"{type(exc).__name__}: {exc}"
+                    applied.append(entry)
             self._log("action.safe_state", {"reason": reason, "applied": applied}, actor=actor)
         return applied
 
@@ -536,6 +577,10 @@ class Bench:
             self.store.save(run)
             self._log("run.ended", {"status": run.status, "results": run.results}, actor=actor)
             self.active_run = None
+            if self.signer is not None:
+                from labframe.signing import sign_run
+
+                sign_run(self.store, run.run_id, self.signer)
             return run
 
     def annotate(self, text: str, actor: str = "human") -> None:

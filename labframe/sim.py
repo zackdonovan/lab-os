@@ -78,7 +78,8 @@ class SimInstrument(Instrument):
     def inject_fault(self, kind: str, **params: Any) -> Fault:
         if kind not in self.fault_kinds:
             raise ValueError(f"{self.name} supports faults {list(self.fault_kinds)}, not {kind!r}")
-        fault = Fault(kind=kind, start=self.clock.now(), params=params)
+        delay = float(params.pop("delay_s", 0.0))
+        fault = Fault(kind=kind, start=self.clock.now() + delay, params=params)
         self.faults.append(fault)
         return fault
 
@@ -87,12 +88,15 @@ class SimInstrument(Instrument):
 
     def sync_from(self, other: Instrument) -> None:
         """Take on another instrument's state (used to build twins)."""
+        known = {s.name for s in self.settings()}
         for setting, value in other.current_settings().items():
-            self.apply(setting, value)
+            if setting in known:  # a real instrument may have settings its twin doesn't model
+                self.apply(setting, value)
 
     def _fault(self, kind: str) -> Fault | None:
+        now = self.clock.now()
         for f in self.faults:
-            if f.kind == kind:
+            if f.kind == kind and now >= f.start:  # faults can be scheduled for later (delay_s)
                 return f
         return None
 

@@ -125,6 +125,9 @@ class ToolDispatcher:
         def set_instrument(actor: str, name: str, setting: str, value: float, reason: str | None = None) -> Any:
             return b.set(name, setting, value, actor=actor, reason=reason)
 
+        def request_approval(actor: str, name: str, setting: str, value: float, reason: str) -> Any:
+            return b.request_approval(name, setting, value, actor=actor, reason=reason)
+
         def wait(actor: str, seconds: float, reason: str | None = None) -> Any:
             b.wait(float(seconds), actor=actor, reason=reason)
             return {"waited_s": seconds, "clock": "simulated" if getattr(b.clock, "simulated", False) else "real"}
@@ -225,6 +228,17 @@ class ToolDispatcher:
                     ["name", "setting", "value"],
                 ),
                 set_instrument,
+                mutates=True,
+            ),
+            Tool(
+                "request_approval",
+                "Ask a person to approve a value above a setting's approval threshold before you need it, so a planned "
+                "sweep isn't interrupted. Nothing is applied. Returns not_needed, approved, or approval_required (pending).",
+                _obj(
+                    {**name_prop, "setting": {"type": "string"}, "value": {"type": "number"}, "reason": {"type": "string"}},
+                    ["name", "setting", "value", "reason"],
+                ),
+                request_approval,
                 mutates=True,
             ),
             Tool(

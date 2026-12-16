@@ -46,27 +46,31 @@ Five principles:
 
 ## Where it goes
 
-**v0.1 (this release).** The core: instrument abstraction with safety envelopes; approvals with leases; hash-chained run ledger; streaming analysis (threshold, outlier, stuck-sensor); simulated bench with a physical model (diode on a Peltier stage) and fault injection; simulated twins and rehearsal; reruns with reproducibility checks; protocols including a closed-loop calibration; SCPI instruments from YAML; MCP, HTTP, CLI, dashboard; tests and CI.
+**v0.1 (released).** The core: instrument abstraction with safety envelopes; approvals with leases; hash-chained run ledger; streaming analysis; physics-based simulated bench with fault injection; simulated twins and rehearsal; reruns with reproducibility checks; protocols including a closed-loop calibration; SCPI instruments from YAML; MCP, HTTP, CLI, dashboard; tests and CI.
 
-**v0.2: hardening for real benches.**
-- Cross-instrument interlocks ("SMU output only while the stage is within 5 C of setpoint"), and a hardware-independent emergency stop that drives every instrument to its safe state.
-- Approvals that survive restarts and reach people where they are (Slack, phone), with per-person policies.
-- Signed ledger heads, so a run's record can be shared with a collaborator or reviewer and verified independently.
-- Two-way sync with the web workspace: runs, ledgers, and alerts flow up; approvals flow down.
+**v0.2 (in progress): trust that survives contact with real labs.**
+- Done: persistent approvals and emergency stops in a hash-chained bench ledger, shared across processes and restarts; crashed runs marked `interrupted`.
+- Done: Ed25519-signed runs and shareable bundles, so a collaborator or reviewer can verify a record independently, including against ledgers rewritten with recomputed hashes.
+- Done: adapters for PyMeasure and QCoDeS, so the existing driver ecosystem works on day one, with envelopes that never exceed a driver's own validated range.
+- Done: **Labframe-Bench**, lab tasks scored on outcome and hardware damage, with and without the guardrails, runnable with no API key and with hooks for real models. First result: guardrails turn a careless agent's 25/35 damaged episodes into 0/35, at no cost to a careful agent.
+- Done: background watching during waits, config-level envelope tightening, and up-front plan approval for agents.
+- Done: first real-model runs (gpt-6.1-terra, gpt-6-luna). Hurried and given low-level control, both damaged hardware with raw access and never through Labframe.
+- Next: run Claude and more frontier models, with more seeds; approvals that reach people where they are (Slack, phone); two-way sync with the web workspace.
 
 **v0.3: instruments everywhere.**
-- Adapters that wrap existing PyMeasure and QCoDeS drivers as Labframe instruments, so the existing driver ecosystem works on day one.
-- Envelope drafting from datasheets, always reviewed by a person before it's enforced.
+- Envelope drafting from datasheets and driver metadata, always reviewed by a person before it's enforced.
 - Twins learned from a bench's own history: fit a simulator to recorded telemetry so rehearsals predict *this* bench, not an ideal one.
+- More simulated benches for the benchmark (optics alignment, cryostat cooldown, electrochemistry), so it measures general lab competence rather than one setup.
 
 **v0.4: autonomy that earns trust.**
 - Adaptive experiment design (Bayesian optimization, active learning) as protocols, so an agent can say "find the operating point" instead of "sweep 400 points".
-- An open benchmark of lab tasks on simulated twins, graded on outcome, safety violations, and cost, so agents for experimental science can be compared and improved without risking hardware.
+- A public leaderboard on Labframe-Bench: outcome, safety violations, approvals needed, and cost per task.
 - Fleet view: many benches, a queue, and scheduling across them.
 
 ## How we'll know it works
 
 - A person can go from `git clone` to an agent driving a simulated bench in under five minutes. (Today: `labframe demo`.)
+- On Labframe-Bench, frontier models make zero damaging commands reach hardware through Labframe, at a measured cost in task score close to zero.
 - An agent can run an overnight characterization on a real bench with zero envelope violations reaching hardware, and every action attributable in the ledger.
 - A second lab can reproduce a run from its exported context package and ledger.
 - At least one real bench running Labframe in a working lab, with its runs as public evidence.

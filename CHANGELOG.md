@@ -1,6 +1,22 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.2.0 (unreleased)
+
+- **Labframe-Bench** (`labframe eval`, `labframe.evals`): seven lab tasks on the simulated bench, graded against noise-free ground truth, with a hidden hardware-damage model. Compares agents with Labframe's guardrails and with raw instrument access. Scripted `naive` and `careful` baselines need no API; `ModelAgent` with `anthropic_complete` / `openai_complete` (or any `complete` function) runs real models. Results in `docs/benchmark.md`.
+- **Persistent bench state**: approvals, leases, and emergency stops are kept in a hash-chained bench ledger, survive restarts, and are shared by every process using the store. `labframe approvals` / `labframe approve` work directly on the store, no server needed. Runs left `running` by a crashed process are marked `interrupted`.
+- **Signed runs**: `labframe keys init`, `labframe sign`, `labframe bundle`, `labframe verify-bundle`, `labframe verify --trust`. Benches sign every run they end when `LABFRAME_SIGNING_KEY` (or `signing_key` in config) is set.
+- **Adapters for PyMeasure and QCoDeS** (`labframe.adapters`), with envelopes clipped to each driver's validated range, and `discover()` to list a driver's controls.
+- Ledgers are file-locked for concurrent writers and read their head without scanning the file.
+- `request_approval` tool: agents get a plan approved before running it.
+- Benches can watch instruments during waits (`watch:` in config), so alerts fire even when nobody reads.
+- Bench configs can tighten an instrument's envelope (`envelope:` under an instrument).
+- Faults can be scheduled (`delay_s`); outlier alerts no longer repeat on every reading of a trend.
+- Model runs: `labframe eval --model openai:<model> --budget <usd>` (Responses API, encrypted reasoning carried between calls) enforces a hard spending cap and reports cost per episode; `--prompt hurried` and `--no-protocols` probe agents under pressure with low-level control. First real-model results (gpt-6.1-terra, gpt-6-luna; $0.73 total) in `docs/benchmark.md`.
+- `docs/one-pager.md`: a one-page summary of the project and its evidence.
+- `spike_robust` task; PyPI-ready metadata (URLs, classifiers, `py.typed`), `docs/releasing.md`; dashboard demo GIF.
+- Optional extras: `sign`, `pymeasure`, `qcodes` (the GS200 simulation test needs qcodes >= 0.63, which needs Python 3.12+; older versions are covered by the dummy-instrument tests).
+
+## 0.1.0 (2026-12-15)
 
 First release of the `labframe` Python package: an agent-native control plane for lab instruments.
 

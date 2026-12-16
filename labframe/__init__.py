@@ -9,7 +9,7 @@ from labframe.bench import Bench
 from labframe.instruments import Channel, Instrument, SafetyError, Setting
 from labframe.runs import Run, RunStore
 
-__version__ = "0.1.0"
+__version__ = "0.2.0.dev0"
 
 __all__ = [
     "Bench",
