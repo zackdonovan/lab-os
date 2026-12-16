@@ -1,6 +1,6 @@
 """Combine per-episode results (from labframe eval-serve) into one results file for `labframe leaderboard`.
 
-    python scripts/combine_episodes.py results/claude-code/*.json -o results/claude-code.json
+    python scripts/combine_episodes.py results/claude-code/run-XXXXXXXX/*.json -o results/claude-code.json
 """
 
 import argparse

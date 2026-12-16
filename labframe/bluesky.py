@@ -947,6 +947,12 @@ class OphydInstrument(Instrument):
             await _maybe_await(dev.trigger())
         return dict(await _maybe_await(dev.read()))
 
+    def apply_default(self, setting: str, value: float) -> None:
+        pending = len(self.unconfirmed)
+        self.apply(setting, value)
+        if self.is_async and (self.on_loop() or len(self.unconfirmed) > pending):
+            raise OSError("async default requested, completion unconfirmed; check device readback")
+
     def apply(self, setting: str, value: float) -> None:
         spec = self._setting_specs.get(setting)
         if spec is None:

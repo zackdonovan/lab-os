@@ -666,6 +666,7 @@ def test_full_disk_still_aborts_and_drives_defaults(bench, monkeypatch):
     monkeypatch.setattr(bench.activity, "append", full)
     assert not bench.emergency_stop()["persisted"]
     assert bench.stopped and _voltage(bench) == 0
+    assert bench.snapshot()["stopped"]["persisted"] is False
     assert [e["type"] for e in events] == ["bench.emergency_stop", "action.safe_state"]
 
 

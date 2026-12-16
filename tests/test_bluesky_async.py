@@ -309,7 +309,12 @@ def test_emergency_stop_from_another_process_drives_async_devices_to_defaults(tm
         assert wait_for(lambda: position(RE, motor) == pytest.approx(0.0))
         safe = events(bench, safety.last_run["run_id"], "action.safe_state")
         assert len(safe) == 1 and "another process" in safe[0]["data"]["reason"]
-        assert safe[0]["data"]["applied"] == [{"instrument": "am1", "setting": "position", "value": 0.0}]
+        entry, = safe[0]["data"]["applied"]
+        assert {k: v for k, v in entry.items() if k != "error"} == {"instrument": "am1", "setting": "position", "value": 0}
+        if events(bench, safety.last_run["run_id"], "bluesky.move_unconfirmed"):
+            assert "unconfirmed" in entry["error"]
+        else:
+            assert "error" not in entry
     finally:
         safety.uninstall()
 
@@ -383,7 +388,12 @@ def test_async_move_failing_after_it_started_is_an_instrument_fault(tmp_path):
         faults = events(bench, last["run_id"], "instrument.fault")
         assert len(faults) == 1 and faults[0]["data"]["instrument"] == "stage"
         safe = events(bench, last["run_id"], "action.safe_state")
-        assert safe and safe[0]["data"]["applied"] == [{"instrument": "other", "setting": "position", "value": 0}]
+        entry, = safe[0]["data"]["applied"]
+        assert {k: v for k, v in entry.items() if k != "error"} == {"instrument": "other", "setting": "position", "value": 0}
+        if events(bench, safety.last_run["run_id"], "bluesky.move_unconfirmed"):
+            assert "unconfirmed" in entry["error"]
+        else:
+            assert "error" not in entry
         # The safe move may have been started while the RunEngine's loop was finishing (bluesky.move_unconfirmed),
         # and then completes just after RE() returns.
         assert wait_for(lambda: position(RE, other) == pytest.approx(0.0))

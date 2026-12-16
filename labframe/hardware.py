@@ -1,7 +1,7 @@
 """Finding, identifying, and bringing up real instruments.
 
 ``labframe scan``      lists serial ports, VISA resources, and LAN hosts, and asks each ``*IDN?``.
-``labframe connect``   identifies one instrument, matches a profile, probes it read-only, writes a
+``labframe connect``   identifies one instrument, matches a profile, probes it after profile initialization, writes a
                        bench config with a conservative envelope (``armed: false``), and dry-runs it.
 ``labframe arm``       after a person has reviewed the config, lets the bench change settings.
 
@@ -281,7 +281,7 @@ def connect(
     store: str = ".labframe",
     timeout_s: float = 2.0,
 ) -> dict[str, Any]:
-    """Identify, match, probe (read-only), write a disarmed config, and dry-run it on the twin."""
+    """Identify, match, initialize and probe, write a disarmed config, and dry-run it on the twin."""
     from labframe.bench import Bench
 
     ident = identify(resource, baudrate=baudrate, timeout_s=timeout_s, backend=backend)

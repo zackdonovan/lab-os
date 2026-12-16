@@ -189,7 +189,10 @@ function renderStop() {
   const b = S.bench; if (!b) return;
   const st = b.stopped;
   $("#stopped").hidden = !st; $("#estop").disabled = !!st;
-  if (st) $("#stoppedWhy").innerHTML = `${esc(st.reason)} <span style="opacity:.7">· by ${esc(st.by)} · all setting changes are refused until a person resets the bench</span>`;
+  if (st) {
+    const local = st.persisted === false ? "LOCAL ONLY. Stop other controllers and inspect storage before restarting. " : "";
+    $("#stoppedWhy").textContent = `${local}${st.reason} · by ${st.by} · Changes blocked. Verify device state independently.`;
+  }
   const locks = b.interlocks || [];
   $("#locks").hidden = !locks.length;
   $("#locks").innerHTML = `<h2>Interlocks</h2>${locks.map(l => `<div class="mono" style="font-size:11px">${esc(l)}</div>`).join("")}`;
@@ -203,12 +206,19 @@ async function loadBench() {
 }
 $("#estop").onclick = async () => {
   $("#estop").disabled = true;
-  try { const r = await api("/api/estop", {method: "POST", body: JSON.stringify({reason: "emergency stop from the dashboard", by: "human:dashboard"})}); S.bench.stopped = {by: r.by, reason: r.reason, at: r.at}; }
+  try {
+    const r = await api("/api/estop", {method: "POST", body: JSON.stringify({reason: "emergency stop from the dashboard", by: "human:dashboard"})});
+    S.bench.stopped = r;
+    renderStop();
+    const errors = (r.applied || []).filter(a => a.error);
+    if (errors.length) alert("Verify these devices immediately. Defaults failed or remain unconfirmed.\n" +
+      errors.map(a => `${a.instrument} ${a.setting || ""} — ${a.error}`).join("\n"));
+  }
   catch (err) { alert(`Emergency stop failed: ${err.message}`); }
   renderStop(); loadBench(); refreshDetail();
 };
 $("#reset").onclick = async () => {
-  if (!confirm("Reset the emergency stop? Instruments stay at their safe defaults; agents and scripts may change settings again.")) return;
+  if (!confirm("Have you verified the devices are safe? Reset allows agents and scripts to change settings again.")) return;
   try { await api("/api/reset", {method: "POST", body: JSON.stringify({by: "human:dashboard"})}); S.bench.stopped = null; }
   catch (err) { alert(`Reset failed: ${err.message}`); }
   renderStop(); refreshDetail();
@@ -354,7 +364,7 @@ function evSummary(e) {
     case "protocol.failed": return `${esc(d.name)} ${x(esc(d.error))}`;
     case "protocol.step": return Object.entries(d).filter(([k]) => k !== "protocol").map(([k, v]) => `${esc(k)}=${fmtH(v)}`).join("  ");
     case "sim.fault_injected": return `${esc(d.instrument)} ${esc(d.kind)} ${x(esc(Object.entries(d).filter(([k]) => !["instrument", "kind", "start"].includes(k)).map(([k, v]) => `${k}=${fmt(v)}`).join("  ")))}`;
-    case "bench.emergency_stop": return `${esc(d.reason)} ${x(`${(d.applied || []).length} settings to safe defaults`)}`;
+    case "bench.emergency_stop": return `${esc(d.reason)} ${x(d.persisted === false ? "local stop only" : "changes blocked")}`;
     case "bench.reset": return `cleared ${x(d.was ? `stop by ${esc(d.was.by)}: ${esc(d.was.reason)}` : "")}`;
     case "data.table": return `${esc(d.file)} ${x(`${esc(d.rows)} rows`)}`;
     case "run.started": return `${esc(d.experiment)} ${x(esc(JSON.stringify(d.params)))}`;
@@ -453,7 +463,7 @@ async function connect() {
   es.addEventListener("event", m => {
     const d = JSON.parse(m.data);
     if (d.type.startsWith("approval.")) loadApprovals();
-    if (d.type === "bench.emergency_stop" && S.bench) { S.bench.stopped = {by: d.data.by, reason: d.data.reason, at: d.data.at}; renderStop(); }
+    if (d.type === "bench.emergency_stop" && S.bench) { S.bench.stopped = d.data; renderStop(); }
     if (d.type === "bench.reset" && S.bench) { S.bench.stopped = null; renderStop(); }
     if (d.type === "action.set" && S.bench?.instruments[d.data.instrument]) { S.bench.instruments[d.data.instrument].current_settings[d.data.setting] = d.data.value; renderReading(d.data.instrument, false); }
     if (d.run_id && d.run_id === S.sel) S.selDirty = true;

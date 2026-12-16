@@ -168,7 +168,8 @@ You can mix classic ophyd and ophyd-async devices on one bench and in one plan.
   held back so it can't cut the safe move short. If the loop's thread has to wait for the
   bench while the stop is still driving devices, the stop doesn't hold the bench against
   it. Instead it starts the safe move and records it as `bluesky.move_unconfirmed`, and
-  the move completes once the loop is free. A plan whose move was superseded by the safe
+  the corresponding safe-state entry carries an unconfirmed error. Check readback
+  independently when the loop is free. A plan whose move was superseded by the safe
   move raises `SafetyError(rule="emergency_stop")` rather than a bare `FailedStatus`.
 - **Calling async devices yourself.** Use the RunEngine's loop, not `asyncio.run` (that
   would be a second loop): `bluesky.run_engine.call_in_bluesky_event_loop(m1.locate())`,
@@ -249,7 +250,7 @@ safe setpoint and halt the axis short of it. To prevent that, three things happe
   (Labframe's own, or one ophyd is still tracking for a raw move) not to stop the device
   when it fails.
 - The RunEngine's cleanup `stop()` is held back during the safe state.
-- The safe move's readback is checked against the default (see "Arrival is checked"
+- The safe move's readback is checked against the default (see "Arrival checks"
   above).
 
 **Refusals outside a run.** A refusal made when no Labframe run is active, such as

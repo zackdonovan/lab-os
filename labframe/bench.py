@@ -715,7 +715,7 @@ class Bench:
             stop = {"by": actor, "reason": reason, "at": self.clock.now()}
             # Latch locally first. Neither a torn state ledger nor a full
             # filesystem may suppress the abort notification or the defaults.
-            self._local_stop = stop
+            self._local_stop = {**stop, "persisted": False}
             try:
                 self.state.record("bench.emergency_stop", stop, actor=actor, ts=stop["at"])
             except Exception:
@@ -772,7 +772,7 @@ class Bench:
                         continue
                     entry: dict[str, Any] = {"instrument": name, "setting": spec.name, "value": spec.default}
                     try:  # one failing instrument must not keep the others from reaching safety
-                        inst.apply(spec.name, spec.default)
+                        inst.apply_default(spec.name, spec.default)
                         self._last_value[(name, spec.name)] = float(spec.default)
                         self.analyzer.setting_changed(name, self.clock.now())
                     except Exception as exc:
