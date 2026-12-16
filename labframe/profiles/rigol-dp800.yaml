@@ -11,5 +11,5 @@ channels:
 settings:
   voltage_v: {write: ":SOUR1:VOLT {value:.3f}", query: ":SOUR1:VOLT?", unit: V, minimum: 0.0, maximum: 5.0, max_step: 2.0, approval_above: 4.0, default: 0.0, description: CH1 voltage setpoint}
   current_limit_a: {write: ":SOUR1:CURR {value:.3f}", query: ":SOUR1:CURR?", unit: A, minimum: 0.0, maximum: 0.5, default: 0.1, description: CH1 current limit}
-  output: {write: {0: ":OUTP CH1,OFF", 1: ":OUTP CH1,ON"}, unit: "", minimum: 0, maximum: 1, default: 0, description: CH1 output enable}
+  output: {write: {0: ":OUTP CH1,OFF", 1: ":OUTP CH1,ON"}, query: ":OUTP? CH1", unit: "", minimum: 0, maximum: 1, default: 0, description: CH1 output enable (read back as ON/OFF)}
 twin: {driver: "labframe.sim_psu:SimPowerSupply", options: {load_ohm: 50.0}}

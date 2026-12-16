@@ -38,6 +38,10 @@ from abc import ABC, abstractmethod
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+# Last I/O time per device address, shared by every connection in this process, so pacing
+# (min_interval_s) holds across reconnects and new connections, not just within one.
+_LAST_IO: dict[str, float] = {}
+
 
 class TransportError(OSError):
     """A communication failure (timeout, I/O error) that may be transient."""
@@ -125,10 +129,12 @@ class Transport(ABC):
 
     def _pace(self) -> None:
         if self.min_interval_s > 0:
-            wait = self._last_io + self.min_interval_s - time.monotonic()
+            last = max(self._last_io, _LAST_IO.get(self.resource, 0.0))
+            wait = last + self.min_interval_s - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
         self._last_io = time.monotonic()
+        _LAST_IO[self.resource] = self._last_io
 
     def _encode(self, command: str) -> bytes:
         return (command + self.write_termination).encode(self.encoding)
@@ -151,12 +157,13 @@ class Transport(ABC):
                     raise DeviceDisconnected(f"{self.resource}: write {command!r} failed mid-send: {exc}") from exc
             raise DeviceDisconnected(f"{self.resource}: write {command!r} failed after {self.retries + 1} attempts: {last}") from last
 
-    def query(self, command: str) -> str:
+    def query(self, command: str, retries: int | None = None) -> str:
         with self._lock:
             self.stats["queries"] += 1
             last: Exception | None = None
             term = self.read_termination.encode(self.encoding)
-            for attempt in range(self.retries + 1):
+            n = self.retries if retries is None else retries
+            for attempt in range(n + 1):
                 try:
                     self.open()
                     self._pace()
@@ -167,14 +174,14 @@ class Transport(ABC):
                     self.stats["timeouts"] += 1
                     last = exc
                     self._clear_input()
-                    self._after_failure(attempt)
+                    self._after_failure(attempt, n)
                 except TransportError as exc:
                     last = exc
-                    self._after_failure(attempt)
-            raise DeviceDisconnected(f"{self.resource}: no reply to {command!r} after {self.retries + 1} attempts ({last})") from last
+                    self._after_failure(attempt, n)
+            raise DeviceDisconnected(f"{self.resource}: no reply to {command!r} after {n + 1} attempts ({last})") from last
 
-    def _after_failure(self, attempt: int) -> None:
-        if attempt < self.retries:
+    def _after_failure(self, attempt: int, retries: int | None = None) -> None:
+        if attempt < (self.retries if retries is None else retries):
             self.stats["retries"] += 1
             time.sleep(self.retry_delay_s * (attempt + 1))
             try:
@@ -397,11 +404,12 @@ class VisaTransport(Transport):
                 self.close()
                 raise DeviceDisconnected(f"{self.resource}: write {command!r} failed: {exc}") from exc
 
-    def query(self, command: str) -> str:
+    def query(self, command: str, retries: int | None = None) -> str:
         with self._lock:
             self.stats["queries"] += 1
             last: Exception | None = None
-            for attempt in range(self.retries + 1):
+            n = self.retries if retries is None else retries
+            for attempt in range(n + 1):
                 try:
                     self.open()
                     self._pace()
@@ -410,8 +418,8 @@ class VisaTransport(Transport):
                     if "timeout" in str(exc).lower():
                         self.stats["timeouts"] += 1
                     last = exc
-                    self._after_failure(attempt)
-            raise DeviceDisconnected(f"{self.resource}: no reply to {command!r} after {self.retries + 1} attempts ({last})") from last
+                    self._after_failure(attempt, n)
+            raise DeviceDisconnected(f"{self.resource}: no reply to {command!r} after {n + 1} attempts ({last})") from last
 
     def _send(self, data: bytes) -> None:  # pragma: no cover - VISA overrides write/query
         raise NotImplementedError

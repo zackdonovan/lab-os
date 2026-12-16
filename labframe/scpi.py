@@ -44,9 +44,14 @@ _NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _SETTING_FIELDS = ("unit", "minimum", "maximum", "max_step", "approval_above", "min_interval_s", "description", "default")
 
 
+_BOOLEAN_WORDS = {"ON": 1.0, "OFF": 0.0, "TRUE": 1.0, "FALSE": 0.0}
+
+
 def parse_number(text: str) -> float:
-    """Parse a SCPI numeric response such as ``+1.234E+00``, ``1.5,V`` or ``VOLT 1.5``."""
+    """Parse a SCPI numeric response such as ``+1.234E+00``, ``1.5,V``, ``VOLT 1.5``, or ``ON``/``OFF``."""
     s = text.strip()
+    if s.upper() in _BOOLEAN_WORDS:
+        return _BOOLEAN_WORDS[s.upper()]
     try:
         return float(s.split(",")[0].strip())
     except ValueError:
@@ -55,6 +60,12 @@ def parse_number(text: str) -> float:
     if match is None:
         raise ValueError(f"no number in instrument response {text!r}")
     return float(match.group(0))
+
+
+def _error_code(reply: str) -> int | None:
+    """The numeric code of a SYST:ERR? reply such as ``-113,"Undefined header"`` or ``+803,...``."""
+    m = re.match(r"\s*([+-]?\d+)", reply or "")
+    return int(m.group(1)) if m else None
 
 
 def _resolve_backend(backend: str | None) -> str | None:
@@ -70,6 +81,10 @@ def _resolve_backend(backend: str | None) -> str | None:
             "use an absolute path or run from the directory the config's paths are relative to"
         )
     return os.path.abspath(path) + "@sim"
+
+
+class InstrumentRefused(ValueError):
+    """The instrument is alive but refused a command (it queued an error instead of replying)."""
 
 
 class WriteNotConfirmed(OSError):
@@ -100,6 +115,7 @@ class ScpiInstrument(Instrument):
         init: list[str] | None = None,
         transport: Any = None,
         verify_writes: bool = True,
+        error_query: str | None = "SYST:ERR?",
     ):
         super().__init__(name)
         self.resource_name = resource
@@ -126,6 +142,7 @@ class ScpiInstrument(Instrument):
         self.open_delay_s = open_delay_s
         self.init_commands = list(init or [])
         self.verify_writes = verify_writes
+        self.error_query = error_query
         self._transport: Any = transport
         self._initialized = False
         self._synced = False
@@ -195,7 +212,23 @@ class ScpiInstrument(Instrument):
         with self._lock:
             try:
                 self._ensure_init()
-                return self.transport.query(command)
+                if not self.error_query or command == self.error_query:
+                    return self.transport.query(command)
+                try:
+                    return self.transport.query(command, retries=0)
+                except TransportError as first:
+                    # No reply. A dead link, or an instrument that refused the query and queued an error
+                    # (SCPI instruments stay silent on a bad query). Ask the error queue before calling it a fault.
+                    try:
+                        err = self.transport.query(self.error_query, retries=0)
+                    except TransportError:
+                        if self.transport.retries <= 0:
+                            raise first from None
+                        return self.transport.query(command, retries=self.transport.retries - 1)
+                    code = _error_code(err)
+                    if code not in (None, 0):
+                        raise InstrumentRefused(f"{self.name}: the instrument refused {command!r}: {err}") from None
+                    return self.transport.query(command)
             except TransportError as exc:
                 self._initialized = False  # re-send init after a reconnect
                 raise type(exc)(f"{self.name}: {exc}") from exc

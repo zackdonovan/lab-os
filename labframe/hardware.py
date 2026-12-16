@@ -5,8 +5,11 @@
                        bench config with a conservative envelope (``armed: false``), and dry-runs it.
 ``labframe arm``       after a person has reviewed the config, lets the bench change settings.
 
-Nothing here changes an instrument's settings: identification and probing only query, and a
-new config starts disarmed, so the first write happens only after a person arms it.
+Nothing here changes an instrument's output settings: identification and probing only query,
+and a new config starts disarmed, so the first setting change happens only after a person arms
+it. One exception, by design: a profile's ``init`` commands (measurement configuration such as a
+Keithley's ``:FORM:ELEM CURR``, never outputs or setpoints) are sent before probing, because
+without them readings would be wrong.
 """
 
 from __future__ import annotations
@@ -109,7 +112,22 @@ def list_lan(hosts: list[str], port: int = 5025, timeout: float = 0.3) -> list[d
 
 
 def identify(resource: str, baudrate: int | None = None, timeout_s: float = 1.0, backend: str | None = None, idn_query: str = "*IDN?") -> dict[str, Any]:
-    """Ask one resource ``*IDN?`` (query only) and match it to a profile."""
+    """Ask one resource ``*IDN?`` (query only) and match it to a profile.
+
+    For a serial port with no baud rate given, tries 115200 (USB-serial boards) then 9600
+    (the RS-232 default of most bench instruments).
+    """
+    from labframe.transport import parse_resource
+
+    if baudrate is None and backend is None and parse_resource(resource)[0] == "serial":
+        first: dict[str, Any] = {}
+        for baud in (115200, 9600):
+            r = identify(resource, baudrate=baud, timeout_s=timeout_s, idn_query=idn_query)
+            if not r["error"]:
+                r["baudrate"] = baud
+                return r
+            first = first or r
+        return first
     t = open_transport(resource, backend=backend, baudrate=baudrate, timeout_s=timeout_s, retries=0)
     started = time.monotonic()
     try:
@@ -163,7 +181,12 @@ def _slug(text: str) -> str:
 
 def instrument_spec(profile: dict[str, Any], resource: str, backend: str | None = None, baudrate: int | None = None, envelope: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The bench-config entry for one instrument, built from its profile."""
+    from labframe.transport import parse_resource
+
     tr = dict(profile.get("transport") or {})
+    kind = "serial" if backend is None and parse_resource(resource)[0] == "serial" else "other"
+    tr.update(tr.pop("serial", {}) if kind == "serial" else {})  # per-transport overrides, e.g. RS-232 terminators
+    tr.pop("serial", None)
     options: dict[str, Any] = {
         "resource": resource,
         "kind": profile.get("kind", "scpi"),
@@ -262,6 +285,7 @@ def connect(
     from labframe.bench import Bench
 
     ident = identify(resource, baudrate=baudrate, timeout_s=timeout_s, backend=backend)
+    baudrate = baudrate or ident.get("baudrate")
     if ident["error"] and not profile:
         raise ConnectionError(f"no reply from {resource}: {ident['error']}")
     prof = get_profile(profile) if profile else match_profile(ident["idn"] or "")

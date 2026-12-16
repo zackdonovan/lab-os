@@ -267,9 +267,10 @@ def test_keithley_connect_with_the_output_off(keithley_connected):
     init = get_profile("keithley-2400")["init"]
     assert emu.writes[:3] == init and set(emu.writes) == set(init)
     assert not any(w.upper().startswith((":OUTP", ":SOUR:VOLT", ":SOUR:CURR", ":SENS:CURR:PROT")) for w in emu.writes)
-    # The 2400 can't measure with its output off: :READ? -> +803 and no reply, which the probe reports as no reply.
-    assert any(":READ?" in e for e in out["probe"]["errors"]), out["probe"]
-    assert ":READ?" in emu.queries and (803, "Not permitted with OUTPUT off") in emu.errors
+    # The 2400 can't measure with its output off: :READ? -> +803 and no reply. Labframe asks the error queue
+    # and reports the refusal (not a dead link).
+    assert any("803" in e for e in out["probe"]["errors"]), out["probe"]
+    assert ":READ?" in emu.queries and "SYST:ERR?" in emu.queries
     assert out["probe"]["current_settings"] == pytest.approx({"voltage_v": 0.0, "compliance_a": 105e-6, "output": 0.0})
     assert emu.output == 0 and emu.volt_level == 0.0
 
@@ -299,32 +300,18 @@ def test_keithley_source_measure_with_real_compliance(keithley_connected, serve,
         bench.close()
 
 
-def test_keithley_read_with_output_off_is_bounded_and_recorded(keithley_connected, serve, tmp_path):
+def test_keithley_read_with_output_off_is_a_clean_refusal(keithley_connected, serve, tmp_path):
+    """A query the instrument refuses (no reply, error queued) is reported as a refusal, not a dead link."""
+    from labframe.scpi import InstrumentRefused
+
     emu = Keithley2400(load_ohm=1000.0)
     bench = keithley_bench(keithley_connected, serve, tmp_path, emu, timeout_ms=300, retries=0)
     try:
         t0 = time.monotonic()
-        with pytest.raises(InstrumentFault):
+        with pytest.raises(InstrumentRefused, match="803"):
             bench.read("smu")
         assert time.monotonic() - t0 < 2
-        assert (803, "Not permitted with OUTPUT off") in emu.errors
-    finally:
-        bench.close()
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="labframe gap: a query the instrument refuses (no reply, error in its queue) is indistinguishable from a dead link; "
-    "ScpiInstrument doesn't read SYST:ERR? after a timeout, so the bench faults a healthy 2400 instead of refusing cleanly",
-)
-def test_keithley_read_with_output_off_should_be_a_clean_refusal(keithley_connected, serve, tmp_path):
-    emu = Keithley2400(load_ohm=1000.0)
-    bench = keithley_bench(keithley_connected, serve, tmp_path, emu, timeout_ms=300, retries=0)
-    try:
-        with pytest.raises(Exception) as err:
-            bench.read("smu")
-        assert "803" in str(err.value) or "OUTPUT off" in str(err.value)
-        assert "smu" not in bench.faults
+        assert "smu" not in bench.faults  # the healthy instrument isn't faulted or safe-stated
     finally:
         bench.close()
 
@@ -334,10 +321,11 @@ def test_keithley_over_rs232_needs_its_baud_rate_and_terminator(serve, tmp_path)
     # As shipped, the 2400's RS-232 terminator is CR: Labframe's LF-terminated *IDN? never completes.
     k_cr = Keithley2400()
     assert identify(serve(k_cr, pty=True), baudrate=9600, timeout_s=0.3)["error"]
-    # Set to LF on the front panel; identify still guesses 115200 baud unless told, and the 2400 runs at 9600.
+    # Set to LF on the front panel; identify tries 115200 then 9600 baud on serial ports, and finds it.
     k_lf = Keithley2400(serial_terminator="\n")
     port = serve(k_lf, pty=True)
-    assert identify(port, timeout_s=0.3)["error"] and k_lf.log == []
+    auto = identify(port, timeout_s=0.3)
+    assert auto["profile"] == "keithley-2400" and auto["baudrate"] == 9600
     ident = identify(port, baudrate=9600, timeout_s=0.5)
     assert ident["profile"] == "keithley-2400"
     data = copy.deepcopy(get_profile("keithley-2400"))
