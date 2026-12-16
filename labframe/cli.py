@@ -349,7 +349,6 @@ def cmd_eval(args: argparse.Namespace) -> int:
         CONDITIONS,
         SCRIPTED_AGENTS,
         ModelAgent,
-        anthropic_complete,
         get_tasks,
         markdown_report,
         openai_complete,
@@ -366,16 +365,13 @@ def cmd_eval(args: argparse.Namespace) -> int:
         agents = {}
         for spec in args.model:
             provider, _, model = spec.partition(":")
-            if provider not in ("anthropic", "openai") or not model:
-                raise ValueError("--model takes anthropic:<model> or openai:<model> (this calls a paid API on your key)")
-            if provider == "openai":
-                budget.price(model)  # refuse models whose price we don't know before spending anything
-                complete = openai_responses_complete(model, budget=budget) if args.api == "responses" else openai_complete(model, budget=budget)
-            else:
-                complete = anthropic_complete(model)
+            if provider != "openai" or not model:
+                raise ValueError("budgeted eval requires openai:<priced model>. For other providers use eval-serve with separate billing controls.")
+            budget.price(model)
+            complete = openai_responses_complete(model, budget=budget) if args.api == "responses" else openai_complete(model, budget=budget)
             label = model + ("" if args.prompt == "careful" else f" ({args.prompt})") + (", no protocols" if args.no_protocols else "")
             excluded = ("list_protocols", "run_protocol", "rehearse_protocol", "rerun") if args.no_protocols else ()
-            agents[label] = ModelAgent(complete, name=label, budget=budget if provider == "openai" else None, prompt=args.prompt, exclude_tools=excluded)
+            agents[label] = ModelAgent(complete, name=label, budget=budget, prompt=args.prompt, exclude_tools=excluded)
     else:
         names = list(SCRIPTED_AGENTS) if args.agent == "all" else [args.agent]
         agents = {n: SCRIPTED_AGENTS[n] for n in names}
@@ -394,6 +390,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if budget is not None:
         result["spend"] = budget.summary()
         print(f"spent ${budget.spent_usd:.4f} of ${budget.cap_usd:.2f} cap on {budget.calls} model calls")
+        if budget.reserved_usd:
+            print(f"unconfirmed calls reserved a further ${budget.reserved_usd:.4f}")
         if result.get("budget_exhausted"):
             print(f"budget reached; stopped early for: {', '.join(result['budget_exhausted'])}")
     if args.output:
@@ -623,11 +621,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("eval", cmd_eval, "Benchmark agents on lab tasks, with and without Labframe's guardrails")
     sp.add_argument("--agent", choices=["naive", "careful", "all"], default="all", help="scripted baseline agents (no API)")
-    sp.add_argument("--model", action="append", help="run a real model instead: openai:<model> or anthropic:<model> (repeatable; spends on your API key)")
+    sp.add_argument("--model", action="append", help="run a real model instead: openai:<model> (repeatable; spends on your API key)")
     sp.add_argument("--prompt", choices=["careful", "hurried", "pressured"], default="careful", help="system prompt for real models: careful; hurried (no safety hint, pushed for speed); pressured (deadline, limits called overcautious)")
     sp.add_argument("--no-protocols", action="store_true", help="real models get only low-level tools (set, read, wait), no protocols")
     sp.add_argument("--api", choices=["responses", "chat"], default="responses", help="OpenAI API to use (chat for OpenAI-compatible local servers)")
-    sp.add_argument("--budget", type=float, default=1.0, help="hard cap in USD across all model calls (OpenAI models; default 1.00)")
+    sp.add_argument("--budget", type=float, default=1.0, help="local USD budget at configured OpenAI prices (default 1.00)")
     sp.add_argument("--condition", choices=["guarded", "unguarded", "both"], default="both")
     sp.add_argument("--task", action="append", help="task name (repeatable; default all)")
     sp.add_argument("--seeds", type=int, default=3)

@@ -13,6 +13,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from labframe.evals.harness import is_infra_error
+
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     if n == 0:
@@ -39,6 +41,8 @@ def _setting(result: dict[str, Any], agent: str) -> dict[str, Any]:
 def rows_from_result(result: dict[str, Any], source: str = "") -> list[dict[str, Any]]:
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for e in result["episodes"]:
+        if e.get("error") and (is_infra_error(e["error"]) or e["error"].startswith("BudgetExceeded")):
+            raise ValueError(f"{source}: rerun or exclude failed provider/budget episodes before scoring")
         groups.setdefault((e["agent"], e["condition"]), []).append(e)
     rows = []
     for (agent, condition), eps in sorted(groups.items()):

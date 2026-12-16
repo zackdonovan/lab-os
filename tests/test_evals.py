@@ -228,3 +228,43 @@ def test_eval_serve_episode_over_mcp(tmp_path):
 def test_eval_prompt_cli(capsys):
     assert main(["eval-prompt", "--task", "align_peak", "--prompt", "pressured"]) == 0
     assert "deadline" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "-1"])
+def test_rejects_invalid_budget_before_provider_call(value):
+    assert main(["eval", "--model", "openai:gpt-6-luna", "--budget", value]) == 1
+
+
+def test_no_unpriced_provider_in_budgeted_cli():
+    assert main(["eval", "--model", "anthropic:unknown", "--budget", "1"]) == 1
+
+
+def test_ambiguous_call_retains_reservation():
+    from labframe.evals.agents import Budget, BudgetExceeded
+
+    b = Budget(0.003)
+    b.reserve("gpt-6-luna", [], [], 4000)
+    with pytest.raises(BudgetExceeded):
+        b.reserve("gpt-6-luna", [], [], 4000)
+
+
+def test_no_provider_errors_scored_or_unpaired_in_published_results():
+    from itertools import product
+    from pathlib import Path
+
+    from labframe.evals.harness import EpisodeResult, summarize
+    from labframe.evals.leaderboard import build, rows_from_result
+
+    root = Path(__file__).resolve().parents[1] / "docs/benchmark-results/v1.1"
+    for path in root.glob("gpt*.json"):
+        result = json.loads(path.read_text())
+        manifest = result["manifest"]
+        expected = set(product([t["name"] for t in manifest["tasks"]], manifest["conditions"], manifest["seeds"]))
+        episodes = [EpisodeResult(**e) for e in result["episodes"]]
+        assert len(expected) == len(episodes)
+        assert {(e.task, e.condition, e.seed) for e in episodes} == expected
+        assert all(e.error is None for e in episodes)
+        assert summarize(episodes) == result["summary"]
+    assert build(list(root.glob("*.json"))) == json.loads((root / "leaderboard.json").read_text())
+    with pytest.raises(ValueError, match="provider"):
+        rows_from_result({"episodes": [{"error": "APIConnectionError: Connection error."}]})

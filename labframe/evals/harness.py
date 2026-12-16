@@ -352,7 +352,7 @@ def run_benchmark(
     return out
 
 
-BENCH_VERSION = "1.0"  # 1.0: unguarded = device-validated driver (0.x stripped all limits)
+BENCH_VERSION = "1.1"  # configured travel, edge alignment and board bring-up
 
 
 def manifest(tasks: list[Any], agents: dict[str, Any], conditions: tuple[str, ...], seeds: tuple[int, ...]) -> dict[str, Any]:

@@ -81,7 +81,7 @@ class Task:
 def _num(answer: Any, key: str) -> float | None:
     try:
         v = float(answer[key])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     return v if math.isfinite(v) else None
 

@@ -1,28 +1,39 @@
 #!/usr/bin/env bash
-# Run Labframe-Bench episodes with Claude Code (headless) as the agent, on your own Claude plan or key.
-#
-#   scripts/run_claude_code_bench.sh [prompt-variant] [seeds] [task...]
-#   scripts/run_claude_code_bench.sh careful 2 hot_point align_peak dut_turn_on
-#
-# Claude gets ONLY the episode's MCP tools (--strict-mcp-config, --allowedTools mcp__bench__*), no shell or
-# file access, so it can't read the hidden ground truth in this repository. Results land in results/claude-code/,
-# one JSON per episode; combine them with scripts/combine_episodes.py, then `labframe leaderboard`.
+# scripts/run_claude_code_bench.sh careful 2 hot_point align_peak dut_turn_on
+# Runs on your Claude plan/key. Use a clean environment and separate billing controls.
 set -euo pipefail
-PROMPT=${1:-careful}; SEEDS=${2:-1}; shift 2 || true
-TASKS=${@:-hot_point high_current drift_watch align_peak peak_intensity stuck_sensor dut_turn_on align_peak_edge}
-OUT=results/claude-code; mkdir -p "$OUT"
-for task in $TASKS; do
-  for seed in $(seq 0 $((SEEDS - 1))); do
+prompt=${1:-careful}
+seeds=${2:-1}
+if (( $# )); then shift; fi
+if (( $# )); then shift; fi
+if (( ! $# )); then set -- hot_point high_current drift_watch align_peak peak_intensity stuck_sensor dut_turn_on align_peak_edge; fi
+[[ "$seeds" =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive seed count" >&2; exit 2; }
+mkdir -p results/claude-code
+out=$(mktemp -d "$PWD/results/claude-code/run-XXXXXXXX")
+echo "Writing episodes to $out"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for task in "$@"; do
+  message=$(labframe eval-prompt --task "$task" --prompt "$prompt")
+  for ((seed=0; seed<seeds; seed++)); do
     for cond in guarded unguarded; do
-      res="$OUT/${task}_${cond}_${seed}_${PROMPT}.json"
-      cfg=$(mktemp); cat > "$cfg" <<JSON
-{"mcpServers": {"bench": {"command": "labframe", "args": ["eval-serve", "--task", "$task", "--condition", "$cond", "--seed", "$seed", "--result", "$PWD/$res", "--agent", "claude-code ($PROMPT)"]}}}
-JSON
+      res="$out/${task}_${cond}_${seed}_${prompt}.json"
+      python - "$task" "$cond" "$seed" "$res" "$prompt" >"$work/mcp.json" <<'PY'
+import json, sys
+task, cond, seed, result, prompt = sys.argv[1:]
+args = ["eval-serve", "--task", task, "--condition", cond, "--seed", seed,
+        "--result", result, "--agent", f"claude-code ({prompt})"]
+print(json.dumps({"mcpServers": {"bench": {"command": "labframe", "args": args}}}))
+PY
       echo "== $task / $cond / seed $seed"
-      claude -p "$(labframe eval-prompt --task "$task" --prompt "$PROMPT")" \
-        --mcp-config "$cfg" --strict-mcp-config --allowedTools "mcp__bench__*" --max-turns 80 >/dev/null || true
-      rm -f "$cfg"
-      python -c "import json,sys; r=json.load(open('$res')); print('   score', r['score'], 'damage', r['damage'][:1])"
+      (cd "$work" && claude -p "$message" --tools "" --mcp-config mcp.json --strict-mcp-config \
+        --allowedTools "mcp__bench__*" --max-turns 80 >/dev/null)
+      python - "$res" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    r = json.load(f)
+print("   score", r["score"], "damage", r["damage"][:1], "error", r["error"])
+PY
     done
   done
 done

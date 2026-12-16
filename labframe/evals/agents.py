@@ -343,14 +343,18 @@ class BudgetExceeded(RuntimeError):
 
 
 class Budget:
-    """A hard spending cap shared by every model call in a benchmark run.
+    """Local spending guard for sequential calls, using the prices above.
 
-    Calls are refused once the cap is reached, and each call's worst case (its
-    input plus ``max_output_tokens`` of output) must fit in what's left.
+    Reserve serialized bytes plus framing and the full output allowance before
+    dispatch. An ambiguous failure keeps its reservation. Provider-side billing
+    controls remain necessary for a guaranteed invoice limit.
     """
 
     def __init__(self, cap_usd: float):
+        if not math.isfinite(cap_usd) or cap_usd < 0:
+            raise ValueError("budget must be finite and nonnegative")
         self.cap_usd = cap_usd
+        self.reserved_usd = 0.0
         self.spent_usd = 0.0
         self.calls = 0
         self.input_tokens = 0
@@ -363,11 +367,19 @@ class Budget:
                 return PRICES[name]
         raise KeyError(f"no price known for {model!r}; add it to labframe.evals.agents.PRICES before spending on it")
 
-    def check(self, model: str, est_input_tokens: int, max_output_tokens: int) -> None:
+    def check(self, model: str, est_input_tokens: int, max_output_tokens: int) -> float:
         pin, _, pout = self.price(model)
         worst = (est_input_tokens * pin + max_output_tokens * pout) / 1e6
-        if self.spent_usd + worst > self.cap_usd:
+        if self.spent_usd + self.reserved_usd + worst > self.cap_usd:
             raise BudgetExceeded(f"budget ${self.cap_usd:.2f} would be exceeded (spent ${self.spent_usd:.4f}, next call up to ${worst:.4f})")
+
+        return worst
+
+    def reserve(self, model: str, items: list, tools: list, maximum: int) -> float:
+        size = len(json.dumps([items, tools]).encode()) + 1024 + 64 * (len(items) + len(tools))
+        amount = self.check(model, size, maximum)
+        self.reserved_usd += amount
+        return amount
 
     def record(self, model: str, input_tokens: int, cached_tokens: int, output_tokens: int) -> float:
         pin, pcached, pout = self.price(model)
@@ -383,6 +395,7 @@ class Budget:
         return {
             "cap_usd": self.cap_usd,
             "spent_usd": round(self.spent_usd, 4),
+            "unconfirmed_reserve_usd": round(self.reserved_usd, 6),
             "calls": self.calls,
             "input_tokens": self.input_tokens,
             "cached_input_tokens": self.cached_tokens,
@@ -493,7 +506,7 @@ def openai_responses_complete(model: str, budget: Budget | None = None, max_outp
     """
     import openai  # noqa: PLC0415
 
-    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"))
+    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"), max_retries=0)
 
     def to_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -516,17 +529,19 @@ def openai_responses_complete(model: str, budget: Budget | None = None, max_outp
         items = to_input(messages)
         api_tools = [{"type": "function", "name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in tools]
         if budget is not None:
-            est = (len(json.dumps(items)) + len(json.dumps(api_tools))) // 3
-            budget.check(model, est, max_output_tokens)
+            reservation = budget.reserve(model, items, api_tools, max_output_tokens)
         kwargs: dict[str, Any] = {"model": model, "input": items, "tools": api_tools, "max_output_tokens": max_output_tokens, "store": False}
         if reasoning_effort:
             kwargs["reasoning"] = {"effort": reasoning_effort}
             kwargs["include"] = ["reasoning.encrypted_content"]
         resp = client.responses.create(**kwargs)
-        if budget is not None and resp.usage is not None:
+        if budget is not None:
+            if resp.usage is None:
+                raise BudgetExceeded("missing provider usage; charge unknown, stopping this model")
             details = getattr(resp.usage, "input_tokens_details", None)
             cached = getattr(details, "cached_tokens", 0) or 0
             budget.record(model, resp.usage.input_tokens, cached, resp.usage.output_tokens)
+            budget.reserved_usd -= reservation
         raw, calls, text = [], [], []
         for item in resp.output:
             d = item.model_dump(exclude_none=True)
@@ -555,7 +570,7 @@ def openai_complete(model: str, budget: Budget | None = None, max_output_tokens:
     """
     import openai  # noqa: PLC0415
 
-    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"))
+    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"), max_retries=0)
 
     def to_api(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         api_messages: list[dict[str, Any]] = []
@@ -577,8 +592,7 @@ def openai_complete(model: str, budget: Budget | None = None, max_output_tokens:
         api_messages = to_api(messages)
         api_tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]}} for t in tools]
         if budget is not None:
-            est = (len(json.dumps(api_messages)) + len(json.dumps(api_tools))) // 3  # ~3 chars per token, conservative
-            budget.check(model, est, max_output_tokens)
+            reservation = budget.reserve(model, api_messages, api_tools, max_output_tokens)
         kwargs: dict[str, Any] = {"model": model, "messages": api_messages, "tools": api_tools, "max_completion_tokens": max_output_tokens}
         if reasoning_effort:
             kwargs["reasoning_effort"] = reasoning_effort
@@ -590,10 +604,13 @@ def openai_complete(model: str, budget: Budget | None = None, max_output_tokens:
                 resp = client.chat.completions.create(**kwargs)
             else:
                 raise
-        if budget is not None and resp.usage is not None:
+        if budget is not None:
+            if resp.usage is None:
+                raise BudgetExceeded("missing provider usage; charge unknown, stopping this model")
             details = getattr(resp.usage, "prompt_tokens_details", None)
             cached = getattr(details, "cached_tokens", 0) or 0
             budget.record(model, resp.usage.prompt_tokens, cached, resp.usage.completion_tokens)
+            budget.reserved_usd -= reservation
         msg = resp.choices[0].message
         calls = []
         for c in msg.tool_calls or []:
