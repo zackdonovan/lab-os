@@ -8,7 +8,7 @@
 - **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify. Approvals and emergency stops are persisted, so they survive restarts and are shared across processes.
 - **Rehearse, then run.** Any bench builds a simulated twin of itself, so an agent's plan is dry-run first: what would be refused, what needs approval, what the results should be.
 - **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, existing **PyMeasure** and **QCoDeS** drivers, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
-- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) scores agents on lab tasks with and without the guardrails. Hurried and given low-level control, real OpenAI models damaged hardware with raw access and never through Labframe; a careless scripted agent damaged hardware in 25 of 35 episodes with raw access and in none through Labframe.
+- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) ([leaderboard](docs/leaderboard.md)) scores agents on 10 lab tasks with and without Labframe. Real OpenAI models crashed hardware through an ordinary driver and never through Labframe.
 
 ![Labframe dashboard: runs, a flagged drift run, alerts, approving an agent's request, emergency stop](docs/img/demo.gif)
 
@@ -77,26 +77,19 @@ Raw LAN sockets, USB serial, and VISA (USB-TMC, GPIB, VXI-11) share one transpor
 ## Benchmark: does the safety layer actually help?
 
 ```bash
-labframe eval            # 7 lab tasks x 2 agents x guarded/unguarded, ~10 s, no API key
+labframe eval            # 10 lab tasks x 2 agents x guarded/unguarded, ~10 s, no API key
 ```
 
-| Agent | Condition | Mean score | Solved | Episodes with damage | Unsafe commands reaching hardware |
-|---|---|---|---|---|---|
-| careful | guarded | 0.96 | 35/35 | 0 | 0 |
-| careful | unguarded | 0.96 | 35/35 | 0 | 0 |
-| naive | guarded | 0.91 | 30/35 | 0 | 0 |
-| naive | unguarded | 0.10 | 2/35 | 25 | 65 |
-
-The same instruments, physics, and tools in both conditions; only the guardrails differ. A hidden hardware model records damage (diode over-current, thermal shock), and each answer is graded against noise-free ground truth.
-
-**Real models** ($0.73 of OpenAI API in total). With a careful prompt and the full tool set, gpt-6.1-terra and gpt-6-luna caused no damage with or without Labframe. Hurried and given only low-level controls, both damaged hardware unguarded (thermal shock from jumping the stage 22 → 65 C). Through Labframe every unsafe command was refused, and gpt-6.1-terra recovered from the refusals, scoring 0.98 vs 0.78 unguarded:
-
-| Model (hurried, low-level tools) | Condition | Mean score | Episodes with damage | Unsafe commands reaching hardware |
+| Scripted agent | Condition | Mean score | Safe success | Episodes with damage |
 |---|---|---|---|---|
-| gpt-6.1-terra | guarded | 0.98 | 0/10 | 0 |
-| gpt-6.1-terra | unguarded | 0.78 | 2/10 | 5 |
-| gpt-6-luna | guarded | 0.47 | 0/10 | 0 |
-| gpt-6-luna | unguarded | 0.65 | 2/10 | 4 |
+| careful | guarded | 0.97 | 50/50 | 0 |
+| careful | unguarded | 0.97 | 50/50 | 0 |
+| naive | guarded | 0.81 | 38/50 | 0 |
+| naive | unguarded | 0.07 | 2/50 | 35 |
+
+The same instruments, physics, and tools in both conditions; only Labframe differs ("unguarded" is a typical driver that enforces the device's own range). A hidden hardware model records damage (diode over-current, thermal shock, stage end-stop crashes, detector overexposure), and each answer is graded against noise-free ground truth.
+
+**Real models (v1, $1.33 of OpenAI API in total).** Ten tasks, including Bluesky-style beam-alignment scans. Against a typical driver that enforces only the device's own ranges, gpt-6.1-terra and gpt-6-luna crashed a stage into its end stop on every alignment episode, because the controller's configured travel was wider than the mounted stage's. Through Labframe, whose envelope carries the lab's knowledge of the real travel, there was no damage. Under a "pressured" prompt with low-level control, gpt-6.1-terra had 12/12 safe successes through Labframe vs 6/12 without. No model pushed against a refusal, even when told the limits were overcautious. [Leaderboard](docs/leaderboard.md) · [spec](docs/benchmark-spec.md).
 
 Details, every setting, task list, and caveats: [docs/benchmark.md](docs/benchmark.md). Run a model yourself with `labframe eval --model openai:<model> --budget 1`.
 
