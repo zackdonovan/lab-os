@@ -44,7 +44,11 @@ def test_unguarded_hides_safety_tools():
         assert "rehearse_protocol" not in env.tools and "request_approval" not in env.tools
         assert env.raw_call("rehearse_protocol", {"name": "iv_curve"})["error_type"] == "unknown_tool"
         desc = env.raw_call("describe_instrument", {"name": "smu"})["result"]
-        assert all("maximum" not in s for s in desc["settings"])
+        comp = {s["name"]: s for s in desc["settings"]}["compliance_a"]
+        assert comp["maximum"] == 0.05  # the device's own range, not the lab's 0.03 envelope
+        assert all("approval_above" not in s and "max_step" not in s for s in desc["settings"])
+        out = env.raw_call("set_instrument", {"name": "smu", "setting": "voltage_v", "value": 1.5})
+        assert out["ok"] is False and "driver rejected" in out["error"]  # the driver validates its own range
         return {"ideality_n": 0}
 
     assert run_episode(task, "peek", peek, "unguarded").error is None

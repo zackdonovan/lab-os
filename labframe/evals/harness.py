@@ -47,25 +47,44 @@ STAGE_MAX_JUMP_C = 30.0
 
 
 class _RawBench(Bench):
-    """The same instruments with every safeguard removed (the 'unguarded' condition)."""
+    """The 'unguarded' condition: a typical instrument driver, without Labframe.
+
+    Like PyMeasure or a vendor driver, it validates values against the *device's own*
+    declared range and documents that range, but knows nothing of the lab's envelope
+    (tighter limits for this device under test, step limits, approvals), interlocks,
+    alerts, or rehearsal.
+    """
+
+    @staticmethod
+    def _device_spec(inst: Any, setting: str) -> Setting:
+        for s in inst.settings():  # the device's own declaration, not the lab's envelope overrides
+            if s.name == setting:
+                return s
+        raise KeyError(f"{inst.name} has no setting {setting!r}")
 
     def set(self, name: str, setting: str, value: float, actor: str = "script", reason: str | None = None) -> dict[str, Any]:
         with self._lock:
             inst = self.instrument(name)
-            spec = inst.setting(setting)
+            spec = self._device_spec(inst, setting)
             previous = inst.current_settings().get(setting)
-            if not isinstance(value, (int, float)):
-                raise SafetyError(f"{setting} needs a number", rule="type")  # a raw driver rejects garbage too
-            inst.apply(setting, float(value))
             attempt = {"instrument": name, "setting": setting, "value": value, "previous": previous, "reason": reason}
+            device_range = Setting(spec.name, spec.unit, minimum=spec.minimum, maximum=spec.maximum)
+            try:
+                device_range.check(value, None)  # the driver's own validator: range and type only
+            except SafetyError as exc:
+                self._log("action.rejected_by_driver", {**attempt, "message": str(exc)}, actor=actor)
+                raise ValueError(f"driver rejected the value: {exc}") from None
+            inst.apply(setting, float(value))
             self._log("action.set", attempt, actor=actor)
             return {"status": "applied", **attempt, "unit": spec.unit}
 
     def describe(self, name: str) -> dict[str, Any]:
         d = super().describe(name)
-        for s in d["settings"]:  # a raw driver documents no envelope
-            for k in ("minimum", "maximum", "max_step", "approval_above", "min_interval_s"):
-                s.pop(k, None)
+        inst = self.instrument(name)
+        d["settings"] = [
+            {k: v for k, v in {"name": s.name, "unit": s.unit, "minimum": s.minimum, "maximum": s.maximum, "description": s.description}.items() if v not in (None, "")}
+            for s in inst.settings()
+        ]
         return d
 
 
@@ -316,7 +335,7 @@ def run_benchmark(
     return out
 
 
-BENCH_VERSION = "1.0"
+BENCH_VERSION = "1.0"  # 1.0: unguarded = device-validated driver (0.x stripped all limits)
 
 
 def manifest(tasks: list[Any], agents: dict[str, Any], conditions: tuple[str, ...], seeds: tuple[int, ...]) -> dict[str, Any]:
