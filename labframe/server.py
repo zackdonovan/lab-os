@@ -153,7 +153,7 @@ class Auth:
             return "operator"
         if _matches(token, self.agent_tokens()):
             return "agent"
-        if token or self.agent_tokens():
+        if token or self.agent_tokens() or self.protect_reads:
             return None
         return "agent"  # no agent token configured: any (local) caller is an anonymous agent
 
@@ -397,6 +397,8 @@ def create_app(
         by = human_actor(body.by, DEFAULT_HUMAN)
         try:
             return _clean(await _in_thread("safety", lambda: bench.reset(by=by)))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, f"Cannot record reset: {exc}") from None
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from None
 

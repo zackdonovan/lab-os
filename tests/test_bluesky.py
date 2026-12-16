@@ -382,6 +382,8 @@ def test_bluesky_agent_tools(rig):
     refused = d.call("run_bluesky_plan", {"plan": "scan", "detectors": ["det"], "args": ["m1", -1, 3], "kwargs": {"num": 5}})
     assert refused["error_type"] == "safety_refused" and refused["rule"] == "maximum" and motor.position == 0.0
 
+    assert bench.activity.events("action.refused")[-1]["data"]["rule"] == "maximum"
+
     gated = d.call("run_bluesky_plan", {"plan": "scan", "detectors": ["det"], "args": ["m1", 0, 1.8], "kwargs": {"num": 7}})
     assert gated["error_type"] == "approval_required" and motor.position == 0.0
 

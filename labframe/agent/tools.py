@@ -129,9 +129,10 @@ class ToolDispatcher:
             args = validate(tool.schema, dict(args or {}), path=name)
         except SchemaError as exc:
             return {"ok": False, "error_type": "invalid_arguments", "error": str(exc)}
-        if self.bench.active_run is not None and tool.mutates:
-            self.bench._log("tool.call", {"tool": name, "args": args}, actor=actor)
         try:
+            # The stop records itself. It must work even when logging fails.
+            if self.bench.active_run is not None and tool.mutates and name != "emergency_stop":
+                self.bench.log_event("tool.call", {"tool": name, "args": args}, actor=actor)
             result = tool.handler(actor=actor, **args)
             return {"ok": True, "result": _jsonable(result)}
         except ApprovalRequired as exc:
@@ -149,7 +150,7 @@ class ToolDispatcher:
                 "error_type": "instrument_fault",
                 "error": str(exc),
                 "details": exc.details,
-                "hint": "The instrument stopped responding; the bench is in its safe state. Tell the user, and stop "
+                "hint": "Check the safe state results. Tell the user and stop "
                 "using this instrument until a person reconnects it.",
             }
         except SafetyError as exc:

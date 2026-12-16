@@ -215,7 +215,10 @@ class Bench:
         self._lock = threading.RLock()
         self.interlocks = list(interlocks or [])
         self.signer = signer
+        if not isinstance(armed, bool):
+            raise ValueError("armed must be true or false")
         self.armed = armed
+        self._local_stop: dict[str, Any] | None = None
         self.on_fault = on_fault  # "safe_state" (default) or "none"
         self.faults: dict[str, dict[str, Any]] = {}
         self.heartbeat = {k: float(v) for k, v in (heartbeat or {}).items() if float(v) > 0}
@@ -230,6 +233,8 @@ class Bench:
     @property
     def stopped(self) -> dict[str, Any] | None:
         """Emergency-stop state, shared through the store, so it survives restarts and other processes see it."""
+        if self._local_stop is not None:
+            return self._local_stop
         self.state.sync()
         return self.state.stopped
 
@@ -250,7 +255,7 @@ class Bench:
             interlocks=[Interlock(**i) for i in config.get("interlocks", [])],
             signer=_load_signer(config.get("signing_key")),
             watch=config.get("watch"),
-            armed=bool(config.get("armed", True)),
+            armed=config.get("armed", True),
             on_fault=config.get("on_fault", "safe_state"),
             heartbeat=config.get("heartbeat"),
             config=config,
@@ -422,31 +427,7 @@ class Bench:
             as_number = as_finite(value)
             attempt = {"instrument": name, "setting": setting, "value": safe_repr(value) if as_number is None else as_number, "previous": current, "reason": reason}
             try:
-                self.state.sync()
-                if self.state.tampered:
-                    raise SafetyError(
-                        f"the bench state ledger failed verification ({self.state.tampered}); approvals and stops can't be "
-                        "trusted, so every change is refused until a person inspects and restores it",
-                        rule="state_tampered",
-                    )
-                if not self.armed:
-                    raise SafetyError(
-                        "the bench is not armed: it is read-only until a person runs `labframe arm` after reviewing its config",
-                        rule="not_armed",
-                    )
-                if name in self.faults:
-                    raise SafetyError(
-                        f"{name} is faulted ({self.faults[name]['error']}); a person must reconnect it first",
-                        rule="instrument_fault",
-                        details=self.faults[name],
-                    )
-                stopped = self.stopped
-                if stopped is not None:
-                    raise SafetyError(
-                        f"the bench is emergency-stopped ({stopped['reason']}); a person must reset it first",
-                        rule="emergency_stop",
-                        details=stopped,
-                    )
+                self._check_writable(name)
                 spec.check(value, current)
                 value = float(value)
                 if current is None and spec.max_step is not None and value != spec.default:
@@ -457,6 +438,19 @@ class Bench:
                         details={"max_step": spec.max_step, "default": spec.default, "requested": value},
                     )
                 self._check_interlocks(name, setting, value)
+                dependencies = inst.enable_setpoints(setting, value)
+                for key, actual in dependencies.items():
+                    inst.setting(key).check(actual, None)
+                    self._check_interlocks(name, key, actual)
+                if dependencies:
+                    attempt["enabled_setpoints"] = dependencies
+                # Interlocks and instrument queries may take seconds. Recheck
+                # shared state and use the current lease time after that I/O.
+                self._check_writable(name)
+                now = self.clock.now()
+                for key, actual in dependencies.items():
+                    if inst.setting(key).needs_approval(actual) and self.requires_approval(actor):
+                        self.request_approval(name, key, actual, actor, reason or f"enable {name}.{setting}")
                 last = self._last_set.get((name, setting))
                 if spec.min_interval_s and last is not None and now - last < spec.min_interval_s:
                     raise SafetyError(
@@ -486,6 +480,33 @@ class Bench:
             self.analyzer.setting_changed(name, now)
             self._log("action.set", attempt, actor=actor)
             return {"status": "applied", **attempt, "unit": spec.unit}
+
+    def _check_writable(self, name: str) -> None:
+        self.state.sync()
+        if self.state.tampered:
+            raise SafetyError(
+                f"the bench state ledger failed verification ({self.state.tampered}); approvals and stops can't be "
+                "trusted, so every change is refused until a person inspects and restores it",
+                rule="state_tampered",
+            )
+        if not self.armed:
+            raise SafetyError(
+                "the bench is not armed: it is read-only until a person runs `labframe arm` after reviewing its config",
+                rule="not_armed",
+            )
+        if name in self.faults:
+            raise SafetyError(
+                f"{name} is faulted ({self.faults[name]['error']}); a person must reconnect it first",
+                rule="instrument_fault",
+                details=self.faults[name],
+            )
+        stopped = self.stopped
+        if stopped is not None:
+            raise SafetyError(
+                f"the bench is emergency-stopped ({stopped['reason']}); a person must reset it first",
+                rule="emergency_stop",
+                details=stopped,
+            )
 
     def requires_approval(self, actor: str) -> bool:
         """Whether ``actor``'s requests above an approval threshold wait for a person.
@@ -649,18 +670,21 @@ class Bench:
         info = {"instrument": name, "error": str(exc), "error_type": type(exc).__name__, "during": during, "at": self.clock.now()}
         self.faults[name] = info
         logger.error("instrument %s faulted during %s: %s", name, during, exc)
-        self._log("instrument.fault", info, actor="system")
+        self._safety_log("instrument.fault", info, actor="system")
         if self.active_run is not None:
             self.active_run.alerts += 1
-            self.store.save(self.active_run)
+            try:
+                self.store.save(self.active_run)
+            except OSError:
+                logger.exception("Unable to update the faulted run")
         applied: list[dict[str, Any]] = []
         if self.on_fault == "safe_state":
             applied = self.safe_state(actor="system", reason=f"{name} faulted: {exc}", skip=(name,))
         self._alerts.append({"type": "instrument_fault", "severity": "critical", "device": name, "message": f"{name} stopped responding during {during}: {exc}", "ts": self.clock.now(), "run_id": self.active_run.run_id if self.active_run else None})
         return InstrumentFault(
             name,
-            f"{name} stopped responding during {during} ({exc}). The bench went to its safe state"
-            f"{' (other instruments set to their defaults)' if applied else ''} and recorded it; a person must reconnect {name}.",
+            f"{name} stopped responding during {during} ({exc}). A person must reconnect {name}."
+            f"{' Check the safe state record for the outcome of each attempted default.' if applied else ''}",
             {**info, "safe_state": applied},
         )
 
@@ -689,16 +713,34 @@ class Bench:
         """
         with self._lock:
             stop = {"by": actor, "reason": reason, "at": self.clock.now()}
-            # Record the stop first: even if driving instruments to safety fails, the bench refuses changes.
-            self._record_state("bench.emergency_stop", stop, actor=actor)
+            # Latch locally first. Neither a torn state ledger nor a full
+            # filesystem may suppress the abort notification or the defaults.
+            self._local_stop = stop
+            try:
+                self.state.record("bench.emergency_stop", stop, actor=actor, ts=stop["at"])
+            except Exception:
+                logger.exception("Emergency stop is LOCAL ONLY. Check the store and stop other processes.")
+            else:
+                self._local_stop = None
+            persisted = self._local_stop is None
+            self._safety_log("bench.emergency_stop", {**stop, "persisted": persisted}, actor)
             applied = self.safe_state(actor=actor, reason=reason)
-            return {"stopped": True, **stop, "applied": applied}
+            return {"stopped": True, **stop, "persisted": persisted, "applied": applied}
+
+    def _safety_log(self, kind: str, data: dict[str, Any], actor: str) -> None:
+        try:
+            self._log(kind, data, actor=actor)
+        except Exception:
+            logger.exception("Unable to persist %s to the activity/run ledger", kind)
+            self._emit({"kind": "event", "type": kind, "actor": actor, "data": data,
+                        "ts": self.clock.now(), "run_id": self.active_run.run_id if self.active_run else None})
 
     def reset(self, by: str = "human") -> dict[str, Any]:
         with self._lock:
             self._require_person(by, "reset an emergency stop")
             was = self.stopped
             self._record_state("bench.reset", {"was": was}, actor=by)
+            self._local_stop = None
             return {"stopped": False, "was": was}
 
     def _require_person(self, by: str, what: str = "decide approvals") -> None:
@@ -714,9 +756,19 @@ class Bench:
         """Return every setting to its declared default (e.g. after an abort)."""
         applied = []
         with self._lock:
+            if not self.armed:
+                self._safety_log("action.safe_state", {"reason": reason, "applied": [], "skipped": "not_armed"}, actor)
+                return []
             for name, inst in self.instruments.items():
-                for spec in inst.envelope_settings():
-                    if spec.default is None or name in skip:
+                if name in skip:
+                    continue
+                try:
+                    settings = inst.envelope_settings()
+                except Exception as exc:
+                    applied.append({"instrument": name, "error": f"{type(exc).__name__}: {exc}"})
+                    continue
+                for spec in settings:
+                    if spec.default is None:
                         continue
                     entry: dict[str, Any] = {"instrument": name, "setting": spec.name, "value": spec.default}
                     try:  # one failing instrument must not keep the others from reaching safety
@@ -727,7 +779,7 @@ class Bench:
                         logger.exception("safe state: %s.%s failed", name, spec.name)
                         entry["error"] = f"{type(exc).__name__}: {exc}"
                     applied.append(entry)
-            self._log("action.safe_state", {"reason": reason, "applied": applied}, actor=actor)
+            self._safety_log("action.safe_state", {"reason": reason, "applied": applied}, actor)
         return applied
 
     # --- faults (simulation only) --------------------------------------------------

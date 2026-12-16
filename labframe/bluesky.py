@@ -2705,10 +2705,13 @@ def bluesky_tools(
         summary = {k: report[k] for k in ("points", "sets", "violation_count", "needs_approval", "unguarded", "complete")}
         if report["violations"]:
             v = report["violations"][0]
+            _record_refusal(bench, {"plan": plan, "check": summary, **v}, actor)
             raise SafetyError(f"plan {plan} refused before it ran: {v['message']}", rule=v["rule"], details={"violation": v, "check": summary})
         if report["unguarded"] and safety.unguarded == "refuse":
+            _record_refusal(bench, {"plan": plan, "check": summary, "rule": "unguarded_device"}, actor)
             raise SafetyError(f"plan {plan} refused before it ran: it sets {report['unguarded'][0]['device']!r}, which is not on the bench", rule="unguarded_device", details={"check": summary})
         if not report["complete"]:
+            _record_refusal(bench, {"plan": plan, "check": summary, "rule": "lookahead_incomplete"}, actor)
             raise SafetyError(
                 f"plan {plan} refused before it ran: it could not be checked in full ({report['error'] or report['unsupported_message']})",
                 rule="lookahead_incomplete",

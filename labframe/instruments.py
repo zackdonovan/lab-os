@@ -269,6 +269,10 @@ class Instrument(ABC):
         known = ", ".join(s.name for s in self.settings()) or "none"
         raise KeyError(f"{self.name} has no setting {name!r} (settings: {known})")
 
+    def enable_setpoints(self, setting: str, value: float) -> dict[str, float]:
+        """Fresh setpoints this change would activate, for range, interlock and lease checks."""
+        return {}
+
     def current_settings(self) -> dict[str, float]:
         return dict(self._values)
 

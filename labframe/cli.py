@@ -24,7 +24,7 @@ DEFAULT_STORE = os.environ.get("LABFRAME_STORE", ".labframe")
 def _bench(args: argparse.Namespace) -> Bench:
     if getattr(args, "config", None):
         return Bench.from_config(args.config, store=args.store)
-    return Bench.simulated(store=args.store, seed=getattr(args, "seed", 0))
+    return Bench.simulated(store=args.store or DEFAULT_STORE, seed=getattr(args, "seed", 0))
 
 
 def _parse_kv(pairs: list[str]) -> dict[str, Any]:
@@ -540,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
     def add(name: str, fn: Any, help: str, bench: bool = False) -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help, description=help)
         sp.set_defaults(fn=fn)
-        sp.add_argument("--store", default=DEFAULT_STORE, help=f"run store folder (default {DEFAULT_STORE}, or $LABFRAME_STORE)")
+        sp.add_argument("--store", default=None if bench else DEFAULT_STORE, help="override the config store (simulation defaults to $LABFRAME_STORE or .labframe)")
         if bench:
             sp.add_argument("--config", help="bench config YAML (default: the built-in simulated bench)")
             sp.add_argument("--sim", action="store_true", help="use the built-in simulated bench (the default without --config)")

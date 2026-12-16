@@ -356,3 +356,33 @@ def test_keysight_dmm_reads_what_the_supply_outputs(serve, tmp_path):
     finally:
         psu_bench.close()
         dmm_bench.close()
+
+
+def test_output_enable_checks_live_setpoints_and_approval(serve, tmp_path, monkeypatch):
+    from labframe.bench import ApprovalRequired
+
+    emu = RigolDP832()
+    cfg, _ = run_connect(emu, serve(emu), tmp_path, "psu")
+    bench = armed_bench(cfg)
+    inst = bench.instrument("psu")
+    try:
+        # Factory limit is 3 A. A valid output bit alone is insufficient.
+        with pytest.raises(SafetyError, match="current_limit_a"):
+            bench.set("psu", "output", 1, actor="agent:x")
+        bench.set("psu", "current_limit_a", 0.1)
+        inst.write(":SOUR1:VOLT 4.5")  # another controller, invisible to the cache
+        with pytest.raises(ApprovalRequired):
+            bench.set("psu", "output", 1, actor="agent:x")
+        approval, = bench.approvals()
+        assert approval["setting"] == "voltage_v" and approval["value"] == 4.5
+        assert not emu.ch[1].output
+        bench.approve(approval["id"])
+        bench.set("psu", "output", 1, actor="agent:x")
+        assert emu.ch[1].output
+        bench.set("psu", "output", 0, actor="agent:x")
+        monkeypatch.setattr(inst, "query", lambda _: "bad reply 0")
+        with pytest.raises(SafetyError, match="reliable readback"):
+            bench.set("psu", "output", 1, actor="agent:x")
+        assert not emu.ch[1].output
+    finally:
+        bench.close()

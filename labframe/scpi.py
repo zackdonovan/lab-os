@@ -37,7 +37,7 @@ import re
 import threading
 from typing import Any
 
-from labframe.instruments import Channel, Instrument, Setting
+from labframe.instruments import Channel, Instrument, SafetyError, Setting, as_finite
 
 _INSTALL_HINT = 'install it with `pip install "labframe[visa]"` (or `pip install pyvisa pyvisa-sim`)'
 _NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -317,6 +317,26 @@ class ScpiInstrument(Instrument):
                 self._values[setting] = actual
                 return
             self._values[setting] = float(value)
+
+    def enable_setpoints(self, setting: str, value: float) -> dict[str, float]:
+        """An output switch energizes the existing setpoints, even after a front-panel change."""
+        if setting != "output" or value == 0:
+            return {}
+        fresh = {}
+        with self._lock:
+            for key, spec in self._setting_specs.items():
+                if key == setting:
+                    continue
+                try:
+                    raw = self.query(spec["query"])
+                    actual = float(raw) * float(spec.get("scale", 1.0))
+                    if as_finite(actual) is None:
+                        raise ValueError("non-finite setpoint")
+                except Exception as exc:
+                    raise SafetyError(f"cannot enable {self.name}: no reliable readback of {key}",
+                                      rule="unverified_setpoint") from exc
+                self._values[key] = fresh[key] = actual
+        return fresh
 
     def current_settings(self) -> dict[str, float]:
         """Settings as last written, or read back from the device the first time.

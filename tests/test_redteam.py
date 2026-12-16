@@ -623,3 +623,91 @@ def test_long_tool_calls_cannot_starve_the_emergency_stop(monkeypatch):
     srv.should_exit = True
     for w in waits:
         w.join(timeout=0.1)
+
+
+def test_disarmed_stop_and_fault_never_write(bench, monkeypatch):
+    bench.armed = False
+    writes = []
+    monkeypatch.setattr(bench.instrument("smu"), "apply", lambda *args: writes.append(args))
+    assert bench.emergency_stop(actor="agent:x")["applied"] == []
+    assert bench.stopped
+    bench._fault("stage", OSError("offline"), "agent:x", "read")
+    assert not writes
+
+
+def test_quoted_false_does_not_arm(tmp_path):
+    with pytest.raises(ValueError, match="armed"):
+        Bench.from_config({"armed": "false", "instruments": {}}, store=tmp_path)
+
+
+def test_torn_ledger_blocks_moves_but_not_local_stop(bench, client):
+    bench.set("smu", "voltage_v", 0.1)
+    path = bench.state.ledger.path
+    path.write_bytes(b'{"seq":0')
+    with pytest.raises(SafetyError) as exc:
+        bench.set("smu", "voltage_v", 0.2)
+    assert exc.value.rule == "state_tampered"
+    out = client.post("/api/estop", json={}).json()
+    assert out["stopped"] and not out["persisted"] and bench.stopped
+    assert _voltage(bench) == 0
+    assert client.post("/api/reset", json={}, headers=OP).status_code == 409
+    assert path.read_bytes() == b'{"seq":0'
+
+
+def test_full_disk_still_aborts_and_drives_defaults(bench, monkeypatch):
+    bench.set("smu", "voltage_v", 0.1)
+    events = []
+    bench.subscribe(events.append)
+
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bench.state.ledger, "append", full)
+    monkeypatch.setattr(bench.activity, "append", full)
+    assert not bench.emergency_stop()["persisted"]
+    assert bench.stopped and _voltage(bench) == 0
+    assert [e["type"] for e in events] == ["bench.emergency_stop", "action.safe_state"]
+
+
+def test_huge_json_number_is_a_tool_error(client):
+    r = client.post("/api/tools/set_instrument", json={**HIGH, "value": 10**500})
+    assert r.status_code == 200 and not r.json()["ok"]
+
+
+def test_stop_during_slow_interlock_wins(bench, monkeypatch):
+    other = Bench.simulated(store=bench.store.root)
+    monkeypatch.setattr(bench, "_check_interlocks", lambda *_: other.emergency_stop())
+    with pytest.raises(SafetyError) as exc:
+        bench.set("smu", "voltage_v", 0.1)
+    assert exc.value.rule == "emergency_stop" and _voltage(bench) == 0
+
+
+@pytest.mark.parametrize("command", ["serve", "mcp", "run"])
+def test_cli_uses_configured_stop_ledger(command, tmp_path, monkeypatch):
+    from labframe.cli import _bench, build_parser
+
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "sim.yaml"
+    config.write_text("store: other-store\nclock: sim\ninstruments: {}\n")
+    Bench.from_config(config).emergency_stop()
+    args = [command, "--config", str(config)] + (["iv_curve"] if command == "run" else [])
+    assert _bench(build_parser().parse_args(args)).stopped
+    assert not _bench(build_parser().parse_args([*args, "--store", "separate"])).stopped
+
+
+def test_tool_stop_during_run_survives_logging_failure(bench, monkeypatch):
+    bench.start_run("test")
+    bench.set("smu", "voltage_v", 0.1)
+
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bench.store, "append_event", full)
+    out = ToolDispatcher(bench).call("emergency_stop", {"reason": "test"})
+    assert out["ok"] and bench.stopped and _voltage(bench) == 0
+
+
+def test_protected_reads_require_credentials_without_agent_token(bench):
+    with TestClient(create_app(bench, operator_token="op-token", agent_token="", protect_reads=True)) as c:
+        assert c.get("/api/bench").status_code == 401
+        assert c.get("/api/bench", headers=OP).status_code == 200

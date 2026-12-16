@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from labframe.instruments import as_finite
+
 if TYPE_CHECKING:
     from labframe.bench import Bench
 
@@ -86,7 +88,7 @@ def validate(schema: dict[str, Any], value: Any, path: str = "arguments", _depth
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
-        if not math.isfinite(value):
+        if as_finite(value) is None:
             raise SchemaError(f"{path}: must be a finite number")
         if "minimum" in schema and value < schema["minimum"]:
             raise SchemaError(f"{path}: must be >= {schema['minimum']}")

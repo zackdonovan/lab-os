@@ -25,6 +25,7 @@ docs/threat-model.md.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -68,12 +69,17 @@ class BenchState:
         self.approvals: dict[str, Approval] = {}
         self.stopped: dict[str, Any] | None = None
         self.tampered: str | None = None
+        self._sync_lock = threading.RLock()
         self._offset = 0
         self._head = GENESIS
         self._seq = 0
         self.sync()
 
     def sync(self) -> None:
+        with self._sync_lock:
+            self._sync()
+
+    def _sync(self) -> None:
         if self.tampered:
             return
         path = self.ledger.path
@@ -111,9 +117,15 @@ class BenchState:
         return None
 
     def record(self, type: str, data: dict[str, Any], actor: str, ts: float) -> dict[str, Any]:
-        event = self.ledger.append(type, data, actor=actor, ts=ts)
-        self.sync()
-        return event
+        with self._sync_lock:
+            self._sync()
+            if self.tampered:
+                raise ValueError(f"bench ledger failed verification: {self.tampered}")
+            event = self.ledger.append(type, data, actor=actor, ts=ts)
+            self._sync()
+            if self.tampered:
+                raise ValueError(f"bench ledger failed verification: {self.tampered}")
+            return event
 
     def _apply(self, e: dict[str, Any]) -> None:
         t, d, actor = e["type"], e["data"], e["actor"]
