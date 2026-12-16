@@ -305,12 +305,14 @@ def test_reconnect_endpoint_is_for_people(server, hw_bench):
 
     from labframe.server import create_app
 
-    client = TestClient(create_app(hw_bench))
+    client = TestClient(create_app(hw_bench, operator_token="op-secret"))
+    op = {"Authorization": "Bearer op-secret"}  # reconnecting is an operator action
     server.pull_cable()
     with pytest.raises(InstrumentFault):
         hw_bench.read("psu")
-    assert client.post("/api/instruments/psu/reconnect", json={"by": "agent:x"}).status_code == 403
-    assert client.post("/api/instruments/psu/reconnect", json={"by": "human:zack"}).status_code == 503  # still unplugged
+    assert client.post("/api/instruments/psu/reconnect", json={"by": "human:zack"}).status_code == 401  # no operator token
+    assert client.post("/api/instruments/psu/reconnect", json={"by": "agent:x"}, headers=op).status_code == 403
+    assert client.post("/api/instruments/psu/reconnect", json={"by": "human:zack"}, headers=op).status_code == 503  # still unplugged
     server.plug_in()
-    r = client.post("/api/instruments/psu/reconnect", json={"by": "human:zack"})
+    r = client.post("/api/instruments/psu/reconnect", json={"by": "human:zack"}, headers=op)
     assert r.status_code == 200 and r.json()["reconnected"]

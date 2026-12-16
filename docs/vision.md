@@ -52,7 +52,7 @@ Five principles:
 - Done: persistent approvals and emergency stops in a hash-chained bench ledger, shared across processes and restarts; crashed runs marked `interrupted`.
 - Done: Ed25519-signed runs and shareable bundles, so a collaborator or reviewer can verify a record independently, including against ledgers rewritten with recomputed hashes.
 - Done: adapters for PyMeasure and QCoDeS, so the existing driver ecosystem works on day one, with envelopes that never exceed a driver's own validated range.
-- Done: **Labframe-Bench**, lab tasks scored on outcome and hardware damage, with and without the guardrails, runnable with no API key and with hooks for real models. First result: guardrails turn a careless agent's 25/35 damaged episodes into 0/35, at no cost to a careful agent.
+- Done: **Labframe-Bench**, lab tasks scored on outcome and hardware damage, with and without the guardrails, runnable with no API key and with hooks for real models. First result: the original seven-task scripted benchmark had 0/35 damaged guarded episodes for a careless agent. See the [13-task results](leaderboard.md) for updated baselines, model runs and the cost of over-tight limits.
 - Done: background watching during waits, config-level envelope tightening, and up-front plan approval for agents.
 - Done: first real-model runs (gpt-6.1-terra, gpt-6-luna). Hurried and given low-level control, both damaged hardware with raw access and never through Labframe.
 - Next: run Claude and more frontier models, with more seeds; approvals that reach people where they are (Slack, phone); two-way sync with the web workspace.
@@ -60,7 +60,7 @@ Five principles:
 **v0.3: instruments everywhere.**
 - Envelope drafting from datasheets and driver metadata, always reviewed by a person before it's enforced.
 - Twins learned from a bench's own history: fit a simulator to recorded telemetry so rehearsals predict *this* bench, not an ideal one.
-- More simulated benches for the benchmark (optics alignment, cryostat cooldown, electrochemistry), so it measures general lab competence rather than one setup.
+- More simulated benches for the benchmark (cryostat cooldown, electrochemistry), so it measures general lab competence rather than one setup.
 
 **v0.4: autonomy that earns trust.**
 - Adaptive experiment design (Bayesian optimization, active learning) as protocols, so an agent can say "find the operating point" instead of "sweep 400 points".

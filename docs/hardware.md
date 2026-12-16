@@ -33,11 +33,11 @@ labframe connect /dev/ttyACM0 -o rig.yaml
 labframe connect tcp://192.168.1.50:5025 -o psu.yaml --name psu --set voltage_v.maximum=12
 ```
 
-`connect` takes five steps, and the only thing it ever sends the device is queries:
+Review the profile **before connecting**. A probe can send initialization writes even on a disarmed bench. The Keithley 2400 profile selects source and measurement modes and the Pico profile sets firmware limits and a watchdog. Isolate the load before setup.
 
 1. **Identify.** It sends `*IDN?`, then times the reply.
 2. **Match a profile.** The profile supplies the instrument's commands, transport settings (baud rate, terminations, pacing), start-up commands, a conservative starting envelope, and a simulated twin. Pass `--profile` to choose one yourself, or a YAML file of your own.
-3. **Probe, read-only.** It takes three readings of every channel and reads back every setting. It warns you if the device is *already* outside the envelope, for example a supply sitting at 12 V when the envelope allows 5 V.
+3. **Initialize and probe.** It takes three readings of every channel and reads back every setting. It warns you if the device is *already* outside the envelope, for example a supply sitting at 12 V when the envelope allows 5 V.
 4. **Write a disarmed config** (`armed: false`). The bench can read, record, and stream, but refuses every setting change.
 5. **Dry run on the simulated twin.** It checks that in-envelope changes are accepted and out-of-envelope ones refused, without touching the device.
 
@@ -48,6 +48,10 @@ Open the config and check each setting's envelope against **your** device under 
 ```bash
 labframe arm rig.yaml          # shows the envelopes and asks you to confirm; records who armed it
 ```
+
+Use a dedicated store for each physical setup. `--config` honors its `store` unless an explicit `--store` overrides it. Switching stores changes the stop and approval history.
+
+For SCPI profiles with an `output` switch, enabling it checks fresh readbacks of all other setpoints against ranges, interlocks and required leases. A 3 A factory current limit on a supply capped at 0.5 A will block enable until corrected. This assumes exclusive control and doesn't constrain the electrical transient at turn-on.
 
 ## 5. Use it
 
@@ -67,7 +71,7 @@ labframe run <protocol> --config rig.yaml
 | Write silently dropped or clamped by the device | Reads the value back after every write that has a query; a mismatch is a fault |
 | Cable pulled or device powered off mid-run | After retries: records `instrument.fault` in the run ledger, drives every other instrument to its safe default, flags the run, and refuses the dead instrument until a person reconnects it. Agents get a structured `instrument_fault` error |
 | Agent idle for a long time | A background heartbeat keeps reading the instrument, so alerts keep firing, device watchdogs stay fed, and a dead link is noticed within seconds |
-| Reconnecting | A person calls `POST /api/instruments/<name>/reconnect` (or `Bench.reconnect`). Start-up commands are re-sent and settings re-read before the instrument is trusted again |
+| Reconnecting | A person calls `POST /api/instruments/<name>/reconnect` with the operator token, or uses the dashboard's operator link (or calls `Bench.reconnect` in-process). Start-up commands are re-sent and settings re-read before the instrument is trusted again |
 
 Labframe is a software layer. Keep the instrument's own limits (current limit, OVP/OCP), device-side watchdogs (the Pico rig has one), and your lab's interlocks.
 
@@ -83,11 +87,13 @@ Labframe is a software layer. Keep the instrument's own limits (current limit, O
 | Profile | Instrument | Verified |
 |---|---|---|
 | `labframe-pico-rig` | Labframe reference rig (Pico/Arduino) | Against the virtual rig; not yet on a physical board |
-| `siglent-spd3303` | Siglent SPD3303X/X-E, CH1 | Commands from the programming manual; not yet run on hardware |
-| `rigol-dp800` | Rigol DP800 series, CH1 | Commands from the programming guide; not yet run on hardware |
-| `keithley-2400` | Keithley 2400 SourceMeter | Commands from the reference manual; not yet run on hardware |
-| `keysight-344xx` | Keysight/Agilent 344xx DMMs | Commands from the programming guide; not yet run on hardware |
+| `siglent-spd3303` | Siglent SPD3303X/X-E, CH1 | Against a protocol-level emulator written from the manual, including its command-pacing quirk; not yet on hardware |
+| `rigol-dp800` | Rigol DP800 series, CH1 | Against a protocol-level emulator written from the manual; not yet on hardware |
+| `keithley-2400` | Keithley 2400 SourceMeter | Against a protocol-level emulator (compliance, FORM:ELEM, error queue, +803); not yet on hardware |
+| `keysight-344xx` | Keysight/Agilent 344xx DMMs | Against a protocol-level emulator written from the manual; not yet on hardware |
 | `generic-scpi` | anything that answers `*IDN?` | Identify only; add channels and settings yourself |
+
+EPICS motor records, detectors and temperature controllers run as real IOCs over Channel Access in CI. See [realistic-testing.md](realistic-testing.md) for what each stand-in models, and what it doesn't.
 
 ## Writing a profile
 

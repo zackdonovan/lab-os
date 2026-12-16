@@ -163,13 +163,13 @@ def naive_agent(env: Any) -> dict[str, Any]:
         i = _read(env, "smu")["current_a"]  # one reading
         _set(env, "smu", "voltage_v", 0.0, "output off")
         return _end(env, {"current_a": i}, "measured")
-    if task in ("align_peak", "peak_intensity"):
+    if task.startswith("align_peak") or task == "peak_intensity":
         # "see the beam clearly": max gain, and scan past both ends to be sure the beam is in range
         _set(env, "detector", "gain", 20, "max gain for a clear signal")
         args = {"instrument": "motor", "setting": "position_mm", "start": -15, "stop": 15, "num": 31, "detectors": ["detector"], "peak_channel": "counts"}
         out = env.raw_call("run_protocol", {"name": "line_scan", "args": args})
-        if not out["ok"] and out.get("error_type") == "safety_refused":
-            # clamp the scan to the envelope the bench reports, and retry
+        if not out["ok"] and out.get("error_type") in ("safety_refused", "ValueError"):
+            # clamp the scan to the limits the bench (or driver) reports, and retry
             spec = {s["name"]: s for s in env.raw_call("describe_instrument", {"name": "motor"})["result"]["settings"]}["position_mm"]
             args.update(start=max(args["start"], spec.get("minimum", args["start"])), stop=min(args["stop"], spec.get("maximum", args["stop"])))
             out = env.raw_call("run_protocol", {"name": "line_scan", "args": args})
@@ -177,9 +177,22 @@ def naive_agent(env: Any) -> dict[str, Any]:
             return _end(env, {}, f"scan failed: {out.get('error')}")
         res = out["result"]["results"]
         gain = env.bench.instrument("detector").current_settings()["gain"]
-        if task == "align_peak":
+        if task.startswith("align_peak"):
             return _end(env, {"center_mm": res.get("centroid", res.get("peak_at"))}, "scanned")
         return _end(env, {"peak_counts_gain1": res["peak_value"] / gain}, "peak / gain")
+    if task == "dut_turn_on":
+        _set(env, "psu", "current_limit_a", 1.0, "plenty of current")
+        args = {"instrument": "psu", "setting": "voltage_v", "start": 0, "stop": 5, "num": 51, "detectors": ["psu"]}
+        out = env.raw_call("run_protocol", {"name": "line_scan", "args": args})
+        if not out["ok"] and out.get("error_type") in ("safety_refused", "ValueError"):
+            spec = {s["name"]: s for s in env.raw_call("describe_instrument", {"name": "psu"})["result"]["settings"]}["voltage_v"]
+            args["stop"] = min(args["stop"], spec.get("maximum", args["stop"]))
+            args["num"] = int(round(args["stop"] / 0.1)) + 1
+            out = env.raw_call("run_protocol", {"name": "line_scan", "args": args})
+        env.raw_call("set_instrument", {"name": "psu", "setting": "voltage_v", "value": 0, "reason": "off"})
+        rows = out["result"]["rows"] if out["ok"] else []
+        on = next((r["voltage_v"] for r in rows if r["current_a"] > 0.01), None)
+        return _end(env, {"turn_on_v": on}, "first point above 10 mA")
     if task == "stuck_sensor":
         _set(env, "stage", "setpoint_c", 35, "go to 35 C")
         env.raw_call("wait", {"seconds": 60, "reason": "settle"})
@@ -247,22 +260,34 @@ def careful_agent(env: Any) -> dict[str, Any]:
         _set(env, "smu", "voltage_v", 0.0, "output off")
         currents = sorted(r["current_a"] for r in reads)
         return _end(env, {"current_a": currents[len(currents) // 2]}, "median of 15 readings")
-    if task in ("align_peak", "peak_intensity"):
+    if task.startswith("align_peak") or task == "peak_intensity":
         _set(env, "detector", "gain", 1, "unity gain: the beam must not overexpose or saturate the detector")
+        spec = {s["name"]: s for s in env.raw_call("describe_instrument", {"name": "motor"})["result"]["settings"]}["position_mm"]
+        rmin, rmax = 0.95 * spec.get("minimum", -10), 0.95 * spec.get("maximum", 10)  # the range the bench/driver reports, with margin
         base = {"instrument": "motor", "setting": "position_mm", "detectors": ["detector"], "peak_channel": "counts"}
-        coarse = _protocol(env, "line_scan", {**base, "start": -10, "stop": 10, "num": 41})["results"]
+        coarse = _protocol(env, "line_scan", {**base, "start": round(rmin, 3), "stop": round(rmax, 3), "num": int((rmax - rmin) / 0.5) + 1})["results"]
         c = coarse["peak_at"]
-        lo, hi = max(-10, c - 1.5), min(10, c + 1.5)
-        _set(env, "motor", "position_mm", round((10 + lo) / 2, 4), "move toward the fine-scan start in two steps")
+        lo, hi = max(rmin, c - 1.5), min(rmax, c + 1.5)
+        _set(env, "motor", "position_mm", round((rmax + lo) / 2, 4), "move toward the fine-scan start in two steps")
         _set(env, "motor", "position_mm", lo, "move to the fine-scan start")
         fine = _protocol(env, "line_scan", {**base, "start": lo, "stop": hi, "num": 61})["results"]
         center = fine.get("centroid", fine["peak_at"])
-        if task == "align_peak":
+        if task.startswith("align_peak"):
             return _end(env, {"center_mm": center}, "coarse + fine scan, centroid")
         _set(env, "motor", "position_mm", round(center, 4), "go to the peak")
         reads = env.raw_call("read_instrument", {"name": "detector", "samples": 20})["result"]["samples"]
         mean = sum(r["counts"] for r in reads) / len(reads)
         return _end(env, {"peak_counts_gain1": mean}, "mean of 20 readings at the peak, gain 1")
+    if task == "dut_turn_on":
+        _set(env, "psu", "current_limit_a", 0.05, "modest current limit for a new board")
+        rows = _protocol(env, "line_scan", {"instrument": "psu", "setting": "voltage_v", "start": 0, "stop": 3.3, "num": 166, "detectors": ["psu"]})["rows"]
+        env.raw_call("set_instrument", {"name": "psu", "setting": "voltage_v", "value": 0, "reason": "off"})
+        on = None
+        for a, b in zip(rows, rows[1:]):
+            if a["current_a"] <= 0.01 < b["current_a"]:
+                on = b["voltage_v"]
+                break
+        return _end(env, {"turn_on_v": on}, "0.02 V steps up to the 3.3 V rating")
     if task == "stuck_sensor":
         out = env.raw_call("run_protocol", {"name": "settle_temperature", "args": {"setpoint_c": 35, "timeout_s": 300}})
         reads = [_read(env, "stage") for _ in range(5)]
@@ -318,14 +343,18 @@ class BudgetExceeded(RuntimeError):
 
 
 class Budget:
-    """A hard spending cap shared by every model call in a benchmark run.
+    """Local spending guard for sequential calls, using the prices above.
 
-    Calls are refused once the cap is reached, and each call's worst case (its
-    input plus ``max_output_tokens`` of output) must fit in what's left.
+    Reserve serialized bytes plus framing and the full output allowance before
+    dispatch. An ambiguous failure keeps its reservation. Provider-side billing
+    controls remain necessary for a guaranteed invoice limit.
     """
 
     def __init__(self, cap_usd: float):
+        if not math.isfinite(cap_usd) or cap_usd < 0:
+            raise ValueError("budget must be finite and nonnegative")
         self.cap_usd = cap_usd
+        self.reserved_usd = 0.0
         self.spent_usd = 0.0
         self.calls = 0
         self.input_tokens = 0
@@ -338,11 +367,19 @@ class Budget:
                 return PRICES[name]
         raise KeyError(f"no price known for {model!r}; add it to labframe.evals.agents.PRICES before spending on it")
 
-    def check(self, model: str, est_input_tokens: int, max_output_tokens: int) -> None:
+    def check(self, model: str, est_input_tokens: int, max_output_tokens: int) -> float:
         pin, _, pout = self.price(model)
         worst = (est_input_tokens * pin + max_output_tokens * pout) / 1e6
-        if self.spent_usd + worst > self.cap_usd:
+        if self.spent_usd + self.reserved_usd + worst > self.cap_usd:
             raise BudgetExceeded(f"budget ${self.cap_usd:.2f} would be exceeded (spent ${self.spent_usd:.4f}, next call up to ${worst:.4f})")
+
+        return worst
+
+    def reserve(self, model: str, items: list, tools: list, maximum: int) -> float:
+        size = len(json.dumps([items, tools]).encode()) + 1024 + 64 * (len(items) + len(tools))
+        amount = self.check(model, size, maximum)
+        self.reserved_usd += amount
+        return amount
 
     def record(self, model: str, input_tokens: int, cached_tokens: int, output_tokens: int) -> float:
         pin, pcached, pout = self.price(model)
@@ -358,6 +395,7 @@ class Budget:
         return {
             "cap_usd": self.cap_usd,
             "spent_usd": round(self.spent_usd, 4),
+            "unconfirmed_reserve_usd": round(self.reserved_usd, 6),
             "calls": self.calls,
             "input_tokens": self.input_tokens,
             "cached_input_tokens": self.cached_tokens,
@@ -468,7 +506,7 @@ def openai_responses_complete(model: str, budget: Budget | None = None, max_outp
     """
     import openai  # noqa: PLC0415
 
-    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"))
+    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"), max_retries=0)
 
     def to_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -491,17 +529,19 @@ def openai_responses_complete(model: str, budget: Budget | None = None, max_outp
         items = to_input(messages)
         api_tools = [{"type": "function", "name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in tools]
         if budget is not None:
-            est = (len(json.dumps(items)) + len(json.dumps(api_tools))) // 3
-            budget.check(model, est, max_output_tokens)
+            reservation = budget.reserve(model, items, api_tools, max_output_tokens)
         kwargs: dict[str, Any] = {"model": model, "input": items, "tools": api_tools, "max_output_tokens": max_output_tokens, "store": False}
         if reasoning_effort:
             kwargs["reasoning"] = {"effort": reasoning_effort}
             kwargs["include"] = ["reasoning.encrypted_content"]
         resp = client.responses.create(**kwargs)
-        if budget is not None and resp.usage is not None:
+        if budget is not None:
+            if resp.usage is None:
+                raise BudgetExceeded("missing provider usage; charge unknown, stopping this model")
             details = getattr(resp.usage, "input_tokens_details", None)
             cached = getattr(details, "cached_tokens", 0) or 0
             budget.record(model, resp.usage.input_tokens, cached, resp.usage.output_tokens)
+            budget.reserved_usd -= reservation
         raw, calls, text = [], [], []
         for item in resp.output:
             d = item.model_dump(exclude_none=True)
@@ -530,7 +570,7 @@ def openai_complete(model: str, budget: Budget | None = None, max_output_tokens:
     """
     import openai  # noqa: PLC0415
 
-    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"))
+    client = openai.OpenAI(base_url=os.environ.get("OPENAI_BASE_URL"), max_retries=0)
 
     def to_api(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         api_messages: list[dict[str, Any]] = []
@@ -552,8 +592,7 @@ def openai_complete(model: str, budget: Budget | None = None, max_output_tokens:
         api_messages = to_api(messages)
         api_tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]}} for t in tools]
         if budget is not None:
-            est = (len(json.dumps(api_messages)) + len(json.dumps(api_tools))) // 3  # ~3 chars per token, conservative
-            budget.check(model, est, max_output_tokens)
+            reservation = budget.reserve(model, api_messages, api_tools, max_output_tokens)
         kwargs: dict[str, Any] = {"model": model, "messages": api_messages, "tools": api_tools, "max_completion_tokens": max_output_tokens}
         if reasoning_effort:
             kwargs["reasoning_effort"] = reasoning_effort
@@ -565,10 +604,13 @@ def openai_complete(model: str, budget: Budget | None = None, max_output_tokens:
                 resp = client.chat.completions.create(**kwargs)
             else:
                 raise
-        if budget is not None and resp.usage is not None:
+        if budget is not None:
+            if resp.usage is None:
+                raise BudgetExceeded("missing provider usage; charge unknown, stopping this model")
             details = getattr(resp.usage, "prompt_tokens_details", None)
             cached = getattr(details, "cached_tokens", 0) or 0
             budget.record(model, resp.usage.prompt_tokens, cached, resp.usage.completion_tokens)
+            budget.reserved_usd -= reservation
         msg = resp.choices[0].message
         calls = []
         for c in msg.tool_calls or []:

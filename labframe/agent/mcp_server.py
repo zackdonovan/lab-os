@@ -10,6 +10,11 @@ does. Register it with, for example::
 The server speaks newline-delimited JSON-RPC 2.0 on stdin/stdout and has no
 dependency beyond the standard library, so it runs anywhere the bench does.
 Logs go to stderr; stdout carries protocol messages only.
+
+Every call runs as an agent principal: the client's ``clientInfo.name`` only labels
+it (``agent:<name>``, sanitized), is taken from the first ``initialize`` only, and
+can't make the caller a person. There are no approve, deny, reset, or reconnect
+tools; those are for people (dashboard with the operator token, CLI, Python).
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ import sys
 from typing import IO, Any
 
 from labframe import __version__
-from labframe.agent.tools import ToolDispatcher
+from labframe.agent.tools import ToolDispatcher, agent_actor
 
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -36,16 +41,22 @@ INSTRUCTIONS = (
 class McpServer:
     def __init__(self, dispatcher: ToolDispatcher, actor: str = "agent:mcp"):
         self.dispatcher = dispatcher
-        self.actor = actor
+        self.actor = agent_actor(actor)
+        self._named = False
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
         """Handle one JSON-RPC message; returns the response, or None for notifications."""
+        if not isinstance(message, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
         method = message.get("method")
         msg_id = message.get("id")
         if msg_id is None:  # notification
             return None
         try:
-            result = self._dispatch(method, message.get("params") or {})
+            params = message.get("params") or {}
+            if not isinstance(params, dict):
+                raise _RpcError(-32602, "params must be an object")
+            result = self._dispatch(method, params)
         except _RpcError as exc:
             return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": exc.code, "message": str(exc)}}
         except Exception as exc:  # never let one bad request kill the server
@@ -56,9 +67,11 @@ class McpServer:
         if method == "initialize":
             requested = params.get("protocolVersion")
             version = requested if requested in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0]
-            client = (params.get("clientInfo") or {}).get("name")
-            if client:
-                self.actor = f"agent:{client}"
+            info = params.get("clientInfo")
+            client = info.get("name") if isinstance(info, dict) else None
+            if client and isinstance(client, str) and not self._named:  # a session can't rename itself later
+                self.actor = agent_actor(client)
+                self._named = True
             return {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
@@ -73,7 +86,10 @@ class McpServer:
             name = params.get("name")
             if not isinstance(name, str):
                 raise _RpcError(-32602, "tools/call needs a tool name")
-            outcome = self.dispatcher.call(name, params.get("arguments") or {}, actor=self.actor)
+            arguments = params.get("arguments") or {}
+            if not isinstance(arguments, dict):
+                raise _RpcError(-32602, "tools/call arguments must be an object")
+            outcome = self.dispatcher.call(name, arguments, actor=agent_actor(self.actor))
             payload = outcome["result"] if outcome["ok"] else {k: v for k, v in outcome.items() if k != "ok"}
             if not isinstance(payload, dict):
                 payload = {"result": payload}

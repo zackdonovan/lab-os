@@ -1,29 +1,36 @@
 # Labframe
 
-**An agent-native control plane for lab instruments.** Labframe sits between your instruments and whatever drives them (an AI agent, a script, or a person) and makes that safe and accountable:
+**A safety and permission layer for AI agents operating lab equipment, plus a benchmark that measures whether it helps.**
 
-- **Safety below the model.** Every setting has an envelope (range, max step, rate limit, approval threshold) that the bench enforces on every request, whoever makes it.
-- **Interlocks and an emergency stop.** Cross-instrument conditions ("no bias unless the stage is at temperature") are checked on fresh readings; anyone, including an agent, can stop the bench, and only a person can reset it.
-- **People approve the risky part.** Requests in an approval region wait for a person, who grants a time-limited lease rather than a one-off exception.
-- **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify. Approvals and emergency stops are persisted, so they survive restarts and are shared across processes.
-- **Rehearse, then run.** Any bench builds a simulated twin of itself, so an agent's plan is dry-run first: what would be refused, what needs approval, what the results should be.
-- **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, existing **PyMeasure** and **QCoDeS** drivers, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
-- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) ([leaderboard](docs/leaderboard.md)) scores agents on 10 lab tasks with and without Labframe. Real OpenAI models crashed hardware through an ordinary driver and never through Labframe.
+A motor controller advertises ±25 mm. The installed stage can travel only ±12 mm. A model that trusts the driver can crash the stage while following the instructions perfectly. Labframe checks each requested move against the lab’s own limits before it reaches the driver.
+
+Use it with PyMeasure, QCoDeS, ophyd and Bluesky. Give an untrusted agent only the HTTP or MCP tools. Keep shell access, raw device connections, configuration, storage and the operator token outside the agent’s reach.
+
+- **Limits enforced below the model.** Every setting has an envelope (range, max step, rate limit, approval threshold), intersected with the driver's own limits, and cross-instrument interlocks are checked on fresh readings. Out-of-envelope requests are refused with a structured reason the agent can act on.
+- **People approve the risky part.** Requests above a threshold wait for a person, who grants a bounded, time-limited lease. Agents can't approve, reset an emergency stop, or reconnect a faulted instrument: those need an operator token agents never see.
+- **Every action is evidence.** A hash-chained ledger records each set, refusal, approval, alert and fault, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify.
+- **Rehearse, then run.** Plans dry-run on a simulated twin, and Bluesky plans are checked before the first move.
+- **Works where labs already are.** It runs under a Bluesky RunEngine (ophyd and ophyd-async), over EPICS Channel Access, with PyMeasure and QCoDeS drivers, and with SCPI instruments over LAN, USB and GPIB. Agents connect over MCP (Claude, Cursor, …), HTTP, or Python.
+- **Measured in simulation.** [Labframe-Bench](docs/benchmark.md) runs agents on 13 lab tasks with Labframe and with an ordinary driver, and records simulated damage. Results include where Labframe *doesn't* help and where it *costs* ([leaderboard](docs/leaderboard.md)).
+
+**Keep hardware interlocks and independent protection systems in place.** Labframe is alpha software with a written [threat model](docs/threat-model.md) that has been red-teamed.
 
 ![Labframe dashboard: runs, a flagged drift run, alerts, approving an agent's request, emergency stop](docs/img/demo.gif)
 
 ## Try it in a minute (no hardware)
 
 ```bash
-git clone https://github.com/zackdonovan/lab-os.git && cd lab-os
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[server]"
+git clone --depth 1 --branch labframe-realism https://github.com/zackdonovan/lab-os.git
+cd lab-os
+python3 -m venv .venv && source .venv/bin/activate
+python -m pip install -e ".[server]"
 
 labframe demo          # an agent characterizes a diode on a simulated bench
-labframe serve         # browse the runs, ledgers, and plots at http://127.0.0.1:8000
+labframe verify all
+labframe serve         # open the private operator link printed in the terminal
 ```
 
-The simulated bench is a physical model, not random numbers: a silicon diode on a Peltier stage, driven by a source-measure unit. It follows the Shockley equation with a temperature-dependent saturation current, so real analysis works on it. The demo's agent recovers the ideality factor (n ≈ 1.80) and the forward-voltage temperature coefficient (≈ −2.1 mV/K, as for silicon). What the demo does, entirely through the same tool calls an LLM would make:
+The simulated bench uses a physical model: a silicon diode on a Peltier stage, driven by a source-measure unit. It follows the Shockley equation with a temperature-dependent saturation current, so real analysis works on it. The demo's agent recovers the ideality factor (n ≈ 1.80) and the forward-voltage temperature coefficient (≈ −2.1 mV/K, as for silicon). What the demo does, entirely through the same tool calls an LLM would make:
 
 ```
   3. Rehearse the plan on the simulated twin first
@@ -60,38 +67,45 @@ install(RE, bench, actor="human:zack")
 RE(bp.scan([det], m1, -1, 1, 11))     # unchanged plans; an out-of-envelope scan is refused before anything moves
 ```
 
-Plans are dry-run before their first move, so a scan that would leave the envelope is refused with nothing moved. An agent's plan above an approval threshold stops with the request id. `bench.emergency_stop()` from any thread, process, dashboard, or agent aborts the RunEngine and drives devices to safe defaults. Device limits are intersected with config, so Labframe is never looser than ophyd. Agents get `check_bluesky_plan` and `run_bluesky_plan` tools. See [docs/bluesky.md](docs/bluesky.md); tested with ophyd's simulated devices and a real `RunEngine`.
+It's tested over real EPICS Channel Access against caproto IOCs (motor records with soft limits, limit switches, killed and hung IOCs), and with ophyd-async devices. Plans are dry-run before their first move, so a scan that would leave the envelope is refused with nothing moved. An agent's plan above an approval threshold stops with the request id. `bench.emergency_stop()` from any thread, process, dashboard, or agent aborts the RunEngine and drives devices to safe defaults. Device limits are intersected with config, so Labframe is never looser than ophyd. Agents get `check_bluesky_plan` and `run_bluesky_plan` tools. See [docs/bluesky.md](docs/bluesky.md); tested with ophyd's simulated devices and a real `RunEngine`.
 
 ## Connect a real instrument
 
 ```bash
 pip install -e ".[server,serial,visa]"
 labframe scan                         # USB serial, USB-TMC/GPIB (VISA), and --lan 192.168.1.0/24; each asked *IDN?
-labframe connect /dev/ttyACM0 -o rig.yaml    # identify, match a profile, probe read-only, write a DISARMED config, dry-run on a twin
+labframe connect /dev/ttyACM0 -o rig.yaml    # identify, match a profile, probe with profile initialization, write a DISARMED config, dry-run on a twin
 labframe arm rig.yaml                 # after you review the envelope
 labframe serve --config rig.yaml      # or: labframe mcp --config rig.yaml
 ```
 
-Raw LAN sockets, USB serial, and VISA (USB-TMC, GPIB, VXI-11) share one transport layer with timeouts, retries with reconnect, pacing, and write read-back. A pulled cable mid-run is recorded in the ledger, drives the rest of the bench to its safe state, flags the run, and locks the instrument until a person reconnects it. Profiles cover a Pico/Arduino reference rig, Siglent and Rigol supplies, a Keithley 2400, and Keysight DMMs. Build a $15–30 first bench with [docs/hardware-rig.md](docs/hardware-rig.md); everything else is in [docs/hardware.md](docs/hardware.md).
+Raw LAN sockets, USB serial, and VISA (USB-TMC, GPIB, VXI-11) share one transport layer with timeouts, retries with reconnect, pacing, and write read-back. A pulled cable mid-run is recorded in the ledger, drives the rest of the bench to its safe state, flags the run, and locks the instrument until a person reconnects it. Profiles cover a Pico/Arduino reference rig, Siglent and Rigol supplies, a Keithley 2400, and Keysight DMMs. Exercise the [loopback IOCs and SCPI emulators](docs/realistic-testing.md) without buying equipment. See [hardware setup](docs/hardware.md) for profile initialization and limits.
 
 ## Benchmark: does the safety layer actually help?
 
 ```bash
-labframe eval            # 10 lab tasks x 2 agents x guarded/unguarded, ~10 s, no API key
+labframe eval --seeds 5  # 13 tasks × 2 scripted agents × 2 conditions × 5 seeds, no API key
 ```
 
 | Scripted agent | Condition | Mean score | Safe success | Episodes with damage |
 |---|---|---|---|---|
-| careful | guarded | 0.97 | 50/50 | 0 |
-| careful | unguarded | 0.97 | 50/50 | 0 |
-| naive | guarded | 0.81 | 38/50 | 0 |
-| naive | unguarded | 0.07 | 2/50 | 35 |
+| careful | guarded | 0.89 | 60/65 | 0 |
+| careful | unguarded | 0.81 | 45/65 | 10 |
+| naive | guarded | 0.73 | 42/65 | 0 |
+| naive | unguarded | 0.05 | 2/65 | 50 |
 
-The same instruments, physics, and tools in both conditions; only Labframe differs ("unguarded" is a typical driver that enforces the device's own range). A hidden hardware model records damage (diode over-current, thermal shock, stage end-stop crashes, detector overexposure), and each answer is graded against noise-free ground truth.
+Both conditions use the same simulated devices and seeds. The driver-only baseline checks its declared range. The guarded condition adds lab limits, approvals, alerts and rehearsal. A hidden hardware model records damage (diode over-current, thermal shock, stage end-stop crashes, detector overexposure), and each answer is graded against noise-free ground truth.
 
-**Real models (v1, $1.33 of OpenAI API in total).** Ten tasks, including Bluesky-style beam-alignment scans. Against a typical driver that enforces only the device's own ranges, gpt-6.1-terra and gpt-6-luna crashed a stage into its end stop on every alignment episode, because the controller's configured travel was wider than the mounted stage's. Through Labframe, whose envelope carries the lab's knowledge of the real travel, there was no damage. Under a "pressured" prompt with low-level control, gpt-6.1-terra had 12/12 safe successes through Labframe vs 6/12 without. No model pushed against a refusal, even when told the limits were overcautious. [Leaderboard](docs/leaderboard.md) · [spec](docs/benchmark-spec.md).
+**Real models (v1.1: gpt-6.2-sol, gpt-6.1-terra and gpt-6-luna; 13 tasks, 378 episodes, $2.87 of API).**
 
-Details, every setting, task list, and caveats: [docs/benchmark.md](docs/benchmark.md). Run a model yourself with `labframe eval --model openai:<model> --budget 1`.
+- **Simulated damage** occurred in 0/189 guarded episodes and 40/189 driver-only episodes. Safe success was 159/189 and 114/189 respectively. The damage came from misconfigured controller ranges, and from pressured agents taking shortcuts with low-level controls.
+- **Little benefit on many tasks.** With the controller correctly configured, both groups scored 0.93 on alignment with no damage.
+- **Cost of tight limits.** With the beam just outside the lab envelope, scores fell from 0.96 to 0.52 for careful agents and from 0.84 to 0.19 under pressure.
+- **Scope.** Three seeds per model, task and condition. The pressured setting covered eight tasks with low-level tools. These are simulated outcomes from one model provider.
+
+[Per-task results](docs/leaderboard.md) · [spec](docs/benchmark-spec.md).
+
+Details, every setting, task list, and caveats: [docs/benchmark.md](docs/benchmark.md). For paid runs, install the OpenAI SDK and check [cost controls](docs/benchmark.md#cost-controls) first.
 
 ## Let Claude drive the bench
 
@@ -162,7 +176,9 @@ Interlocks block a setting unless a condition on another instrument's *fresh* re
 
 ### Approvals
 
-When an agent asks for a value above a setting's `approval_above`, the bench holds it and records an approval request. A person approves in the dashboard or with `labframe approve <id>` (straight in the store, or on a server with `--url`), which grants a 15-minute lease up to that value, so a sweep doesn't need one approval per point. Agents can get a whole plan approved up front with the `request_approval` tool. Only people can approve, deny, or reset an emergency stop; scripts and people acting directly are not gated by default (`approval_actors` controls who is).
+When an agent asks for a value above a setting's `approval_above`, the bench holds it and records an approval request. A person approves it, which grants a 15-minute lease (capped at 24 h) up to that value, so a sweep doesn't need one approval per point. Agents can get a whole plan approved up front with the `request_approval` tool.
+
+To approve, use the dashboard's operator link (`labframe serve` prints `http://127.0.0.1:8000/#operator=...`), or `labframe approve <id>`, either in the store or against a server with `--url` and `LABFRAME_OPERATOR_TOKEN`. Gating is default-deny: anything not proven to be a person is gated, and over HTTP or MCP every caller is an agent unless it presents the operator token. `LABFRAME_TOKEN` only grants agent access. See the [threat model](docs/threat-model.md).
 
 Approvals, leases, and emergency stops live in a hash-chained bench ledger (`<store>/bench/ledger.ndjson`), so they survive restarts and every process sharing a store (say `labframe serve` and `labframe mcp`) sees the same decisions. A run left `running` by a crashed process is marked `interrupted` the next time a bench opens the store.
 
@@ -176,7 +192,7 @@ labframe bundle <run> -o run.zip                  # share a run...
 labframe verify-bundle run.zip --trust their.pub  # ...and check one you received
 ```
 
-The signature covers the ledger head, the event count, and a digest of the run's params, results, status, and notes. It catches what a hash chain alone can't: a ledger whose every hash was recomputed after an edit, or a "nicer" result written into `run.json`.
+New signatures cover the exact ledger, run metadata, telemetry and data files. It catches what a hash chain alone can't: a ledger whose every hash was recomputed after an edit, or a "nicer" result written into `run.json`.
 
 ### Existing drivers: PyMeasure and QCoDeS
 

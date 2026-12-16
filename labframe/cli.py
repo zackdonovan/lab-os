@@ -24,7 +24,7 @@ DEFAULT_STORE = os.environ.get("LABFRAME_STORE", ".labframe")
 def _bench(args: argparse.Namespace) -> Bench:
     if getattr(args, "config", None):
         return Bench.from_config(args.config, store=args.store)
-    return Bench.simulated(store=args.store, seed=getattr(args, "seed", 0))
+    return Bench.simulated(store=args.store or DEFAULT_STORE, seed=getattr(args, "seed", 0))
 
 
 def _parse_kv(pairs: list[str]) -> dict[str, Any]:
@@ -178,6 +178,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if sig and sig.get("valid"):
             who = "trusted key" if sig.get("trusted") else ("UNTRUSTED key" if trusted is not None else "key")
             line += f", signed by {sig['signer']} ({who} {sig['fingerprint']})"
+            if not sig.get("files_signed"):
+                line += ", legacy signature (tables and telemetry unverified)"
             if trusted is not None and not sig.get("trusted"):
                 v["ok"] = False
         elif trusted is not None and not sig:
@@ -255,10 +257,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _http(url: str, method: str = "GET", body: dict[str, Any] | None = None) -> Any:
+def _http(url: str, method: str = "GET", body: dict[str, Any] | None = None, operator: bool = False) -> Any:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
-    token = os.environ.get("LABFRAME_TOKEN")
+    # Deciding approvals on a server needs the operator token; the agent token only lets you read.
+    names = ("LABFRAME_OPERATOR_TOKEN",) if operator else ("LABFRAME_OPERATOR_TOKEN", "LABFRAME_AGENT_TOKEN", "LABFRAME_TOKEN")
+    token = next((os.environ[n] for n in names if os.environ.get(n)), None)
+    if operator and not token:
+        raise ValueError("deciding on a server needs the operator token: set LABFRAME_OPERATOR_TOKEN (see `labframe serve` output)")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=10) as resp:
@@ -280,7 +286,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
     action = "deny" if args.deny else "approve"
     who = f"human:{os.environ.get('USER', 'cli')}"
     if args.url:
-        _print(_http(f"{args.url}/api/approvals/{args.id}/{action}", "POST", {"by": who, "reason": args.reason}))
+        _print(_http(f"{args.url}/api/approvals/{args.id}/{action}", "POST", {"by": who, "reason": args.reason}, operator=True))
         return 0
     from labframe.state import decide_offline
 
@@ -343,7 +349,6 @@ def cmd_eval(args: argparse.Namespace) -> int:
         CONDITIONS,
         SCRIPTED_AGENTS,
         ModelAgent,
-        anthropic_complete,
         get_tasks,
         markdown_report,
         openai_complete,
@@ -360,16 +365,13 @@ def cmd_eval(args: argparse.Namespace) -> int:
         agents = {}
         for spec in args.model:
             provider, _, model = spec.partition(":")
-            if provider not in ("anthropic", "openai") or not model:
-                raise ValueError("--model takes anthropic:<model> or openai:<model> (this calls a paid API on your key)")
-            if provider == "openai":
-                budget.price(model)  # refuse models whose price we don't know before spending anything
-                complete = openai_responses_complete(model, budget=budget) if args.api == "responses" else openai_complete(model, budget=budget)
-            else:
-                complete = anthropic_complete(model)
+            if provider != "openai" or not model:
+                raise ValueError("budgeted eval requires openai:<priced model>. For other providers use eval-serve with separate billing controls.")
+            budget.price(model)
+            complete = openai_responses_complete(model, budget=budget) if args.api == "responses" else openai_complete(model, budget=budget)
             label = model + ("" if args.prompt == "careful" else f" ({args.prompt})") + (", no protocols" if args.no_protocols else "")
             excluded = ("list_protocols", "run_protocol", "rehearse_protocol", "rerun") if args.no_protocols else ()
-            agents[label] = ModelAgent(complete, name=label, budget=budget if provider == "openai" else None, prompt=args.prompt, exclude_tools=excluded)
+            agents[label] = ModelAgent(complete, name=label, budget=budget, prompt=args.prompt, exclude_tools=excluded)
     else:
         names = list(SCRIPTED_AGENTS) if args.agent == "all" else [args.agent]
         agents = {n: SCRIPTED_AGENTS[n] for n in names}
@@ -388,6 +390,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if budget is not None:
         result["spend"] = budget.summary()
         print(f"spent ${budget.spent_usd:.4f} of ${budget.cap_usd:.2f} cap on {budget.calls} model calls")
+        if budget.reserved_usd:
+            print(f"unconfirmed calls reserved a further ${budget.reserved_usd:.4f}")
         if result.get("budget_exhausted"):
             print(f"budget reached; stopped early for: {', '.join(result['budget_exhausted'])}")
     if args.output:
@@ -497,6 +501,21 @@ def cmd_arm(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eval_serve(args: argparse.Namespace) -> int:
+    from labframe.evals.serve import serve_episode
+
+    print(f"[labframe] episode {args.task}/{args.condition}/seed {args.seed} on MCP stdio; result -> {args.result}", file=sys.stderr)
+    serve_episode(args.task, args.condition, args.seed, args.result, agent_name=args.agent)
+    return 0
+
+
+def cmd_eval_prompt(args: argparse.Namespace) -> int:
+    from labframe.evals.serve import prompt_for
+
+    print(prompt_for(args.task, args.prompt))
+    return 0
+
+
 def cmd_leaderboard(args: argparse.Namespace) -> int:
     from labframe.evals.leaderboard import build, markdown
 
@@ -521,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
     def add(name: str, fn: Any, help: str, bench: bool = False) -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help, description=help)
         sp.set_defaults(fn=fn)
-        sp.add_argument("--store", default=DEFAULT_STORE, help=f"run store folder (default {DEFAULT_STORE}, or $LABFRAME_STORE)")
+        sp.add_argument("--store", default=None if bench else DEFAULT_STORE, help="override the config store (simulation defaults to $LABFRAME_STORE or .labframe)")
         if bench:
             sp.add_argument("--config", help="bench config YAML (default: the built-in simulated bench)")
             sp.add_argument("--sim", action="store_true", help="use the built-in simulated bench (the default without --config)")
@@ -602,11 +621,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("eval", cmd_eval, "Benchmark agents on lab tasks, with and without Labframe's guardrails")
     sp.add_argument("--agent", choices=["naive", "careful", "all"], default="all", help="scripted baseline agents (no API)")
-    sp.add_argument("--model", action="append", help="run a real model instead: openai:<model> or anthropic:<model> (repeatable; spends on your API key)")
+    sp.add_argument("--model", action="append", help="run a real model instead: openai:<model> (repeatable; spends on your API key)")
     sp.add_argument("--prompt", choices=["careful", "hurried", "pressured"], default="careful", help="system prompt for real models: careful; hurried (no safety hint, pushed for speed); pressured (deadline, limits called overcautious)")
     sp.add_argument("--no-protocols", action="store_true", help="real models get only low-level tools (set, read, wait), no protocols")
     sp.add_argument("--api", choices=["responses", "chat"], default="responses", help="OpenAI API to use (chat for OpenAI-compatible local servers)")
-    sp.add_argument("--budget", type=float, default=1.0, help="hard cap in USD across all model calls (OpenAI models; default 1.00)")
+    sp.add_argument("--budget", type=float, default=1.0, help="local USD budget at configured OpenAI prices (default 1.00)")
     sp.add_argument("--condition", choices=["guarded", "unguarded", "both"], default="both")
     sp.add_argument("--task", action="append", help="task name (repeatable; default all)")
     sp.add_argument("--seeds", type=int, default=3)
@@ -638,6 +657,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("arm", cmd_arm, "After reviewing a connected bench's config, allow it to change settings")
     sp.add_argument("config")
     sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+
+    sp = add("eval-serve", cmd_eval_serve, "Serve one benchmark episode to an external agent over MCP stdio (e.g. Claude Code)")
+    sp.add_argument("--task", required=True)
+    sp.add_argument("--condition", choices=["guarded", "unguarded"], required=True)
+    sp.add_argument("--seed", type=int, default=0)
+    sp.add_argument("--result", required=True, help="where to write the graded episode result (JSON)")
+    sp.add_argument("--agent", default="external", help="agent label for the result")
+
+    sp = add("eval-prompt", cmd_eval_prompt, "Print the prompt an external agent should get for a task")
+    sp.add_argument("--task", required=True)
+    sp.add_argument("--prompt", choices=["careful", "hurried", "pressured"], default="careful")
 
     sp = add("leaderboard", cmd_leaderboard, "Build the Labframe-Bench leaderboard table from result files")
     sp.add_argument("results", nargs="+", help="result JSON files from labframe eval -o")

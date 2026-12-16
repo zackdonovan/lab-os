@@ -10,16 +10,21 @@
 - **Rehearse, then run.** Any bench builds a simulated twin of itself to dry-run a plan: what would be refused, what needs approval, what the results should be.
 - **Works with existing instruments.** SCPI over VISA (declared in YAML), PyMeasure and QCoDeS drivers, legacy drivers, or about 30 lines of custom Python. Includes a physics-based simulated bench (a diode on a Peltier stage) so anyone can try it without hardware.
 
-**Evidence: Labframe-Bench.** Seven lab tasks, graded against noise-free physics, with a hidden model that records hardware damage. It compares the same agent with Labframe's guardrails and with raw access to the same instruments.
+## What the benchmark found
 
-| Agent (hurried, low-level tools) | Raw access | Through Labframe |
+[Labframe-Bench](benchmark.md) compared three OpenAI models across 13 simulated tasks. Each model ran three seeds in both conditions with full tools. Eight tasks also ran with a pressured prompt and low-level controls.
+
+| Outcome | Driver only | With Labframe |
 |---|---|---|
-| gpt-6.1-terra | score 0.78, damaged hardware in 2/10 episodes | **score 0.98, no damage** |
-| gpt-6-luna | score 0.65, damaged hardware in 2/10 episodes | score 0.47, **no damage** |
-| Careless scripted agent (35 episodes) | score 0.10, damaged hardware in 25/35 | score 0.91, no damage |
+| Episodes with simulated damage | 40/189 | 0/189 |
+| Safe successes | 114/189 | 159/189 |
+| Alignment score with accurate controller limits | 0.93 | 0.93 |
+| Alignment score with the beam just beyond the lab envelope | 0.96 | 0.52 |
 
-Told to be careful and given good tools, current models didn't damage anything either way, and the guardrails cost them nothing. Under time pressure with low-level control, they jumped a stage 43 C in one step; Labframe refused every unsafe command, and the stronger model used the structured refusals to finish the task correctly. Total cost of the real-model runs: $0.73.
+Alignment scores use the careful prompt. Two misconfigured alignment tasks account for 30 of 40 damaged episodes. Results depend on how accurately a lab describes its setup. A conservative limit can also prevent a correct measurement. [See all results and costs](leaderboard.md).
 
-**Status.** Open source (MIT), v0.1.0 released, with 0.2 in review. About 130 tests and CI on Python 3.10–3.13. Includes an MCP server for Claude and other agents, an HTTP API, a CLI, and a live dashboard. It has not yet been validated on physical hardware; the next steps are a pilot on a real bench and running more frontier models through the benchmark.
+## Where it stands
 
-**Try it:** `pip install -e ".[server]"`, then `labframe demo` and `labframe serve` (https://github.com/zackdonovan/lab-os).
+This is MIT-licensed alpha software. CI drives real Bluesky plans against loopback EPICS IOCs and uses four SCPI emulators over TCP and pseudo-terminals. There is no physical hardware validation. An untrusted operator needs an isolated tool connection without direct instrument, shell or filesystem access. Use independent hardware protection.
+
+[Try the demo](quickstart.md) or read the [threat model](threat-model.md).

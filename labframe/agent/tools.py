@@ -8,18 +8,59 @@ error the model can read and act on, never as a crash.
 The same tools are served over MCP (``labframe mcp``), over HTTP
 (``POST /api/tools/<name>``), and can be exported in OpenAI or Anthropic
 tool-calling formats with :meth:`ToolDispatcher.schemas`.
+
+**Who is calling.** This is the agent surface: every call runs as an *agent*
+principal (``agent:<label>``), whatever actor string it was given, so envelope
+approvals always gate it. A label such as ``human:zack`` becomes
+``agent:human-zack``. Code that is trusted to act as a person (an operator's own
+script) passes ``trusted=True``; the HTTP server does that only for requests
+carrying the operator token. Arguments are validated against each tool's schema
+(and protocol arguments against the protocol's schema) before anything runs.
 """
 
 from __future__ import annotations
 
+import logging
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from labframe.instruments import SafetyError
-from labframe.protocols import list_protocols
+from labframe.protocols import SchemaError, list_protocols, validate, validate_protocol_args
 from labframe.runs import compare_runs
+
+logger = logging.getLogger("labframe")
+
+_LABEL = re.compile(r"[^A-Za-z0-9._@+-]+")
+
+
+def _label(text: str) -> str:
+    return _LABEL.sub("-", text.strip()).strip("-")[:64]
+
+
+def agent_actor(label: object = None) -> str:
+    """An agent principal from a self-declared label: always ``agent`` or ``agent:<label>``.
+
+    ``"agent:claude"`` stays as it is; ``"human:zack"`` becomes ``"agent:human-zack"``;
+    anything outside ``[A-Za-z0-9._@+-]`` is replaced, and labels are cut at 64 chars.
+    """
+    text = "" if label is None else str(label)
+    if text.strip().lower() == "agent":
+        return "agent"
+    if text.lower().startswith("agent:"):
+        text = text[6:]
+    return f"agent:{_label(text) or 'anonymous'}"
+
+
+def human_actor(label: object = None, default: str = "human:operator") -> str:
+    """A person's actor string for an *authenticated* operator: ``human:<label>``."""
+    text = "" if label is None else str(label)
+    if text.lower().startswith("human:"):
+        text = text[6:]
+    name = _label(text)
+    return f"human:{name}" if name else default
 
 if TYPE_CHECKING:
     from labframe.bench import Bench
@@ -49,9 +90,13 @@ def _jsonable(value: Any) -> Any:
 
 
 class ToolDispatcher:
-    def __init__(self, bench: Bench, actor: str = "agent"):
+    """Executes tools for an agent. ``trusted=True`` keeps actor strings as given (for
+    code acting for a person); otherwise every actor is normalized to an agent."""
+
+    def __init__(self, bench: Bench, actor: str = "agent", *, trusted: bool = False):
         self.bench = bench
-        self.actor = actor
+        self.trusted = trusted
+        self.actor = actor if trusted else agent_actor(actor)
         self.tools: dict[str, Tool] = {t.name: t for t in self._build()}
 
     # --- export --------------------------------------------------------------------
@@ -67,17 +112,27 @@ class ToolDispatcher:
         return out
 
     # --- execution -----------------------------------------------------------------
-    def call(self, name: str, args: dict[str, Any] | None = None, actor: str | None = None) -> dict[str, Any]:
+    def call(self, name: str, args: dict[str, Any] | None = None, actor: str | None = None, *, trusted: bool | None = None) -> dict[str, Any]:
+        """Run a tool. ``trusted`` (default: the dispatcher's setting) keeps ``actor`` as given;
+        otherwise it is normalized to an agent principal."""
         from labframe.bench import ApprovalRequired, InstrumentFault
 
         actor = actor or self.actor
-        args = dict(args or {})
-        tool = self.tools.get(name)
+        if not (self.trusted if trusted is None else trusted):
+            actor = agent_actor(actor)
+        tool = self.tools.get(name) if isinstance(name, str) else None
         if tool is None:
-            return {"ok": False, "error_type": "unknown_tool", "error": f"no tool {name!r}; tools: {', '.join(self.tools)}"}
-        if self.bench.active_run is not None and tool.mutates:
-            self.bench._log("tool.call", {"tool": name, "args": args}, actor=actor)
+            return {"ok": False, "error_type": "unknown_tool", "error": f"no tool {str(name)[:100]!r}; tools: {', '.join(self.tools)}"}
+        if args is not None and not isinstance(args, dict):
+            return {"ok": False, "error_type": "invalid_arguments", "error": "arguments must be a JSON object"}
         try:
+            args = validate(tool.schema, dict(args or {}), path=name)
+        except SchemaError as exc:
+            return {"ok": False, "error_type": "invalid_arguments", "error": str(exc)}
+        try:
+            # The stop records itself. It must work even when logging fails.
+            if self.bench.active_run is not None and tool.mutates and name != "emergency_stop":
+                self.bench.log_event("tool.call", {"tool": name, "args": args}, actor=actor)
             result = tool.handler(actor=actor, **args)
             return {"ok": True, "result": _jsonable(result)}
         except ApprovalRequired as exc:
@@ -95,7 +150,7 @@ class ToolDispatcher:
                 "error_type": "instrument_fault",
                 "error": str(exc),
                 "details": exc.details,
-                "hint": "The instrument stopped responding; the bench is in its safe state. Tell the user, and stop "
+                "hint": "Check the safe state results. Tell the user and stop "
                 "using this instrument until a person reconnects it.",
             }
         except SafetyError as exc:
@@ -110,9 +165,14 @@ class ToolDispatcher:
             }
         except TypeError as exc:
             return {"ok": False, "error_type": "invalid_arguments", "error": str(exc)}
+        except SchemaError as exc:
+            return {"ok": False, "error_type": "invalid_arguments", "error": str(exc)}
         except (KeyError, ValueError, RuntimeError, TimeoutError, FileNotFoundError, PermissionError) as exc:
             msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
             return {"ok": False, "error_type": type(exc).__name__, "error": str(msg)}
+        except Exception as exc:  # never crash the transport (HTTP 500 / MCP internal error) on bad input
+            logger.exception("tool %s failed", name)
+            return {"ok": False, "error_type": "internal_error", "error": f"{type(exc).__name__}: {exc}"}
 
     # --- tool definitions ------------------------------------------------------------
     def _build(self) -> list[Tool]:
@@ -145,10 +205,10 @@ class ToolDispatcher:
             return list_protocols()
 
         def run_protocol(actor: str, name: str, args: dict[str, Any] | None = None) -> Any:
-            return b.run_protocol(name, args or {}, actor=actor)
+            return b.run_protocol(name, validate_protocol_args(name, args), actor=actor)
 
         def rehearse_protocol(actor: str, name: str, args: dict[str, Any] | None = None) -> Any:
-            return rehearse(b, name, args or {}, actor=actor)
+            return rehearse(b, name, validate_protocol_args(name, args), actor=actor)
 
         def start_run(
             actor: str,
@@ -199,6 +259,8 @@ class ToolDispatcher:
             return b.emergency_stop(actor=actor, reason=reason)
 
         def rerun_tool(actor: str, run_id: str) -> Any:
+            for p in b.store.get(run_id).protocols:  # a replay is held to the same schemas as a direct call
+                validate_protocol_args(p.get("name", ""), p.get("args", {}))
             return rerun(b, run_id, actor=actor)
 
         name_prop = {"name": {"type": "string", "description": "Instrument name from list_instruments"}}
@@ -306,14 +368,14 @@ class ToolDispatcher:
             Tool(
                 "list_runs",
                 "Past runs, newest first.",
-                _obj({"experiment": {"type": "string"}, "limit": {"type": "integer", "default": 20}}),
+                _obj({"experiment": {"type": "string"}, "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200}}),
                 list_runs,
             ),
             Tool("get_run", "A run's parameters, results, notes, protocols, and data files.", _obj(run_prop, ["run_id"]), get_run),
             Tool(
                 "read_run_data",
                 "Read a data table (CSV) recorded in a run.",
-                _obj({**run_prop, "file": {"type": "string"}, "max_rows": {"type": "integer", "default": 200}}, ["run_id", "file"]),
+                _obj({**run_prop, "file": {"type": "string"}, "max_rows": {"type": "integer", "default": 200, "minimum": 1, "maximum": 2000}}, ["run_id", "file"]),
                 read_run_data,
             ),
             Tool(

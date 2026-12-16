@@ -150,6 +150,7 @@ function fmt(v) {
   if (a < 1e-3 || a >= 1e6) return v.toExponential(2).replace("e", "e");
   return String(+v.toPrecision(5));
 }
+const fmtH = v => esc(fmt(v));  // fmt for HTML: values can come from agents, so always escape
 const ago = ts => { const s = Date.now() / 1000 - ts; return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : new Date(ts * 1000).toLocaleDateString(); };
 const clock = ts => new Date(ts * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const shortId = id => id.replace(/^run-/, "");
@@ -163,9 +164,11 @@ async function api(path, opts = {}) {
   const tok = localStorage.getItem("labframe_token");
   if (tok) headers.Authorization = `Bearer ${tok}`;
   const r = await fetch(path, {...opts, headers});
-  if (r.status === 401 && opts.method === "POST") {
-    const t = prompt("This bench requires a token (LABFRAME_TOKEN):");
-    if (t) { localStorage.setItem("labframe_token", t); return api(path, opts); }
+  if (r.status === 401 && !opts._retried) {
+    const t = prompt(opts.method === "POST"
+      ? "This needs the operator token (open the operator link `labframe serve` printed, or enter LABFRAME_OPERATOR_TOKEN):"
+      : "This bench requires a token:");
+    if (t) { localStorage.setItem("labframe_token", t); return api(path, {...opts, _retried: true}); }
   }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
@@ -186,7 +189,10 @@ function renderStop() {
   const b = S.bench; if (!b) return;
   const st = b.stopped;
   $("#stopped").hidden = !st; $("#estop").disabled = !!st;
-  if (st) $("#stoppedWhy").innerHTML = `${esc(st.reason)} <span style="opacity:.7">· by ${esc(st.by)} · all setting changes are refused until a person resets the bench</span>`;
+  if (st) {
+    const local = st.persisted === false ? "LOCAL ONLY. Stop other controllers and inspect storage before restarting. " : "";
+    $("#stoppedWhy").textContent = `${local}${st.reason} · by ${st.by} · Changes blocked. Verify device state independently.`;
+  }
   const locks = b.interlocks || [];
   $("#locks").hidden = !locks.length;
   $("#locks").innerHTML = `<h2>Interlocks</h2>${locks.map(l => `<div class="mono" style="font-size:11px">${esc(l)}</div>`).join("")}`;
@@ -200,12 +206,19 @@ async function loadBench() {
 }
 $("#estop").onclick = async () => {
   $("#estop").disabled = true;
-  try { const r = await api("/api/estop", {method: "POST", body: JSON.stringify({reason: "emergency stop from the dashboard", by: "human:dashboard"})}); S.bench.stopped = {by: r.by, reason: r.reason, at: r.at}; }
+  try {
+    const r = await api("/api/estop", {method: "POST", body: JSON.stringify({reason: "emergency stop from the dashboard", by: "human:dashboard"})});
+    S.bench.stopped = r;
+    renderStop();
+    const errors = (r.applied || []).filter(a => a.error);
+    if (errors.length) alert("Verify these devices immediately. Defaults failed or remain unconfirmed.\n" +
+      errors.map(a => `${a.instrument} ${a.setting || ""} — ${a.error}`).join("\n"));
+  }
   catch (err) { alert(`Emergency stop failed: ${err.message}`); }
   renderStop(); loadBench(); refreshDetail();
 };
 $("#reset").onclick = async () => {
-  if (!confirm("Reset the emergency stop? Instruments stay at their safe defaults; agents and scripts may change settings again.")) return;
+  if (!confirm("Have you verified the devices are safe? Reset allows agents and scripts to change settings again.")) return;
   try { await api("/api/reset", {method: "POST", body: JSON.stringify({by: "human:dashboard"})}); S.bench.stopped = null; }
   catch (err) { alert(`Reset failed: ${err.message}`); }
   renderStop(); refreshDetail();
@@ -215,10 +228,10 @@ function renderReading(name, flash = true) {
   const rec = S.latest[name], vals = rec?.values || {};
   const sets = inst.current_settings || {};
   const parts = inst.channels.filter(c => c.name !== "in_compliance").map(c =>
-    `<span class="rd" title="${esc(c.description)}">${vals[c.name] === undefined ? "—" : fmtR(vals[c.name], c.unit)}<small>${esc(unit(c.unit) || c.name)}</small></span>`);
+    `<span class="rd" title="${esc(c.description)}">${vals[c.name] === undefined ? "—" : esc(fmtR(vals[c.name], c.unit))}<small>${esc(unit(c.unit) || c.name)}</small></span>`);
   if (vals.in_compliance) parts.push(`<span class="tag" style="color:var(--serious);border-color:var(--serious)">compliance</span>`);
   const sp = Object.entries(sets)[0];
-  if (sp) parts.push(`<span class="rd dim" title="current setting">${esc(sp[0].replace(/_.*$/, ""))} ${fmt(sp[1])}</span>`);
+  if (sp) parts.push(`<span class="rd dim" title="current setting">${esc(sp[0].replace(/_.*$/, ""))} ${fmtH(sp[1])}</span>`);
   el.innerHTML = parts.join("");
   if (flash && rec) {
     const live = document.getElementById(`live-${name}`); live.classList.add("on");
@@ -233,7 +246,7 @@ async function loadApprovals() {
   $("#trayN").textContent = S.approvals.length; $("#trayBtn").classList.toggle("has", S.approvals.length > 0);
   $("#tray").innerHTML = S.approvals.map(a => `
     <div class="apr"><span class="ic">!</span>
-      <span class="what">${esc(a.instrument)}.${esc(a.setting)} → ${fmt(a.value)}</span>
+      <span class="what">${esc(a.instrument)}.${esc(a.setting)} → ${fmtH(a.value)}</span>
       <span class="actor ${esc(a.actor.split(":")[0])}">${esc(a.actor)}</span>
       <span class="why">${esc(a.reason || "no reason given")} <span class="dim mono">· ${esc(a.id)}${a.run_id ? " · " + esc(shortId(a.run_id)) : ""}</span></span>
       <button class="btn" data-deny="${esc(a.id)}">Deny</button><button class="btn ok" data-approve="${esc(a.id)}">Approve</button></div>`).join("");
@@ -321,7 +334,7 @@ function chart(el, {series, xLabel, yLabel, logY = false, xFmt = fmt, yFmt = fmt
     const px = near[0].p[0];
     xh.setAttribute("x1", X(px)); xh.setAttribute("x2", X(px)); xh.setAttribute("visibility", "visible");
     dots.innerHTML = near.map(o => `<circle cx="${X(o.p[0])}" cy="${Y(o.p[1])}" r="4" fill="${o.s.color || SERIES[o.i % SERIES.length]}" stroke="var(--panel)" stroke-width="2"/>`).join("");
-    tip.innerHTML = `<div class="muted" style="margin-bottom:3px">${esc(xLabel)} = ${xFmt(px)}</div>` + near.map(o => `<div class="r"><i style="background:${o.s.color || SERIES[o.i % SERIES.length]}"></i>${series.length > 1 ? esc(o.s.name) + " " : ""}${yFmt(o.p[1])}</div>`).join("");
+    tip.innerHTML = `<div class="muted" style="margin-bottom:3px">${esc(xLabel)} = ${esc(xFmt(px))}</div>` + near.map(o => `<div class="r"><i style="background:${o.s.color || SERIES[o.i % SERIES.length]}"></i>${series.length > 1 ? esc(o.s.name) + " " : ""}${esc(yFmt(o.p[1]))}</div>`).join("");
     tip.style.display = "block";
     const left = X(px) / W * r.width; tip.style.left = `${left > r.width * 0.6 ? left - tip.offsetWidth - 12 : left + 12}px`; tip.style.top = "8px";
   });
@@ -340,25 +353,25 @@ function evColor(e) {
 function evSummary(e) {
   const d = e.data || {}, x = s => `<span class="x">${s}</span>`;
   switch (e.type) {
-    case "action.set": return e.count > 1 ? `${esc(d.instrument)}.${esc(d.setting)} ${fmt(e.first.data.value)} → ${fmt(d.value)} ${x(`${e.count} steps · ${esc(d.reason || "")}`)}` : `${esc(d.instrument)}.${esc(d.setting)} = ${fmt(d.value)} ${x(`was ${fmt(d.previous)}${d.reason ? " · " + esc(d.reason) : ""}`)}`;
-    case "action.refused": return `${esc(d.instrument)}.${esc(d.setting)} = ${fmt(d.value)} ${x(`refused (${esc(d.rule)}): ${esc(d.message)}`)}`;
-    case "action.wait": return e.count > 1 ? `${e.count} waits, ${fmt(e.total)} s ${x(esc(d.reason || ""))}` : `${fmt(d.seconds)} s ${x(esc(d.reason || ""))}`;
+    case "action.set": return e.count > 1 ? `${esc(d.instrument)}.${esc(d.setting)} ${fmtH(e.first.data.value)} → ${fmtH(d.value)} ${x(`${e.count} steps · ${esc(d.reason || "")}`)}` : `${esc(d.instrument)}.${esc(d.setting)} = ${fmtH(d.value)} ${x(`was ${fmtH(d.previous)}${d.reason ? " · " + esc(d.reason) : ""}`)}`;
+    case "action.refused": return `${esc(d.instrument)}.${esc(d.setting)} = ${fmtH(d.value)} ${x(`refused (${esc(d.rule)}): ${esc(d.message)}`)}`;
+    case "action.wait": return e.count > 1 ? `${esc(e.count)} waits, ${fmtH(e.total)} s ${x(esc(d.reason || ""))}` : `${fmtH(d.seconds)} s ${x(esc(d.reason || ""))}`;
     case "alert": return `${esc(d.message)} ${x(esc(d.severity))}`;
     case "tool.call": return `${esc(d.tool)} ${x(esc(JSON.stringify(d.args)))}`;
     case "note": return esc(d.text);
     case "protocol.started": return `${esc(d.name)} ${x(esc(JSON.stringify(d.args)))}`;
     case "protocol.completed": return `${esc(d.name)} ${x(esc(Object.entries(d.results || {}).filter(([, v]) => typeof v !== "object").slice(0, 4).map(([k, v]) => `${k}=${fmt(v)}`).join("  ")))}`;
     case "protocol.failed": return `${esc(d.name)} ${x(esc(d.error))}`;
-    case "protocol.step": return Object.entries(d).filter(([k]) => k !== "protocol").map(([k, v]) => `${esc(k)}=${fmt(v)}`).join("  ");
+    case "protocol.step": return Object.entries(d).filter(([k]) => k !== "protocol").map(([k, v]) => `${esc(k)}=${fmtH(v)}`).join("  ");
     case "sim.fault_injected": return `${esc(d.instrument)} ${esc(d.kind)} ${x(esc(Object.entries(d).filter(([k]) => !["instrument", "kind", "start"].includes(k)).map(([k, v]) => `${k}=${fmt(v)}`).join("  ")))}`;
-    case "bench.emergency_stop": return `${esc(d.reason)} ${x(`${(d.applied || []).length} settings to safe defaults`)}`;
+    case "bench.emergency_stop": return `${esc(d.reason)} ${x(d.persisted === false ? "local stop only" : "changes blocked")}`;
     case "bench.reset": return `cleared ${x(d.was ? `stop by ${esc(d.was.by)}: ${esc(d.was.reason)}` : "")}`;
-    case "data.table": return `${esc(d.file)} ${x(`${d.rows} rows`)}`;
+    case "data.table": return `${esc(d.file)} ${x(`${esc(d.rows)} rows`)}`;
     case "run.started": return `${esc(d.experiment)} ${x(esc(JSON.stringify(d.params)))}`;
     case "run.ended": return `status ${esc(d.status)}`;
     case "results": return esc(Object.entries(d).filter(([, v]) => typeof v !== "object").map(([k, v]) => `${k}=${fmt(v)}`).join("  "));
     default:
-      if (e.type.startsWith("approval.")) return `${esc(d.instrument)}.${esc(d.setting)} → ${fmt(d.value)} ${x(`${esc(d.id)}${d.decided_by ? " · by " + esc(d.decided_by) : ""}${d.why ? " · " + esc(d.why) : ""}`)}`;
+      if (e.type.startsWith("approval.")) return `${esc(d.instrument)}.${esc(d.setting)} → ${fmtH(d.value)} ${x(`${esc(d.id)}${d.decided_by ? " · by " + esc(d.decided_by) : ""}${d.why ? " · " + esc(d.why) : ""}`)}`;
       return x(esc(JSON.stringify(d).slice(0, 200)));
   }
 }
@@ -438,14 +451,19 @@ async function refreshDetail() {
 
 /* ---------- live stream ---------- */
 let pendingRefresh = null;
-function connect() {
-  const es = new EventSource("/api/stream");
+async function streamUrl() {  // EventSource can't send headers: pass the token only if reads need one
+  const tok = localStorage.getItem("labframe_token"); if (!tok) return "/api/stream";
+  const r = await fetch("/api/bench").catch(() => null);
+  return r && r.status === 401 ? `/api/stream?token=${encodeURIComponent(tok)}` : "/api/stream";
+}
+async function connect() {
+  const es = new EventSource(await streamUrl());
   es.addEventListener("hello", m => { const d = JSON.parse(m.data); S.bench = d; S.latest = d.latest || {}; renderInstruments(); });
   es.addEventListener("telemetry", m => { const d = JSON.parse(m.data); S.latest[d.device] = d; renderReading(d.device); });
   es.addEventListener("event", m => {
     const d = JSON.parse(m.data);
     if (d.type.startsWith("approval.")) loadApprovals();
-    if (d.type === "bench.emergency_stop" && S.bench) { S.bench.stopped = {by: d.data.by, reason: d.data.reason, at: d.data.at}; renderStop(); }
+    if (d.type === "bench.emergency_stop" && S.bench) { S.bench.stopped = d.data; renderStop(); }
     if (d.type === "bench.reset" && S.bench) { S.bench.stopped = null; renderStop(); }
     if (d.type === "action.set" && S.bench?.instruments[d.data.instrument]) { S.bench.instruments[d.data.instrument].current_settings[d.data.setting] = d.data.value; renderReading(d.data.instrument, false); }
     if (d.run_id && d.run_id === S.sel) S.selDirty = true;
@@ -455,6 +473,10 @@ function connect() {
   es.onopen = () => { if (S.bench) $("#benchName").textContent = S.bench.name; };
 }
 
+{  // the operator link (`labframe serve`) carries the operator token in the fragment, which never reaches a server
+  const m = location.hash.match(/^#operator=([^&]+)$/);
+  if (m) { localStorage.setItem("labframe_token", decodeURIComponent(m[1])); history.replaceState(null, "", location.pathname); }
+}
 S.sel = decodeURIComponent(location.hash.slice(1)) || null;
 connect(); loadRuns(); loadApprovals(); if (S.sel) refreshDetail();
 setInterval(() => { loadRuns(); loadApprovals(); loadBench(); }, 4000);

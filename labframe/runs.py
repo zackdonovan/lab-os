@@ -21,6 +21,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 import secrets
 import socket
 import time
@@ -34,6 +35,17 @@ from labframe.ledger import GENESIS, Ledger, canonical
 SCHEMA_VERSION = "2"
 
 RUN_STATUSES = ("running", "completed", "flagged", "failed", "aborted", "interrupted")
+
+# Run ids and table names are single path components: no separators, no "..", nothing hidden.
+_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_TABLE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ +=@-]{0,127}$")
+
+
+def _check_table_name(name: str) -> str:
+    """A protocol's table name must be one file inside the run's data/ folder."""
+    if not isinstance(name, str) or not _SAFE_TABLE.match(name) or ".." in name:
+        raise ValueError(f"invalid table name {name!r}: use letters, digits, and ._-+=@ (one file name, no folders)")
+    return name
 
 __all__ = ["GENESIS", "Run", "RunNotFound", "RunStore", "canonical", "compare_runs", "new_run_id"]
 
@@ -154,7 +166,13 @@ class RunStore:
         tmp.replace(path)
 
     def resolve(self, run_id: str) -> str:
-        """Accept a full id or any unambiguous prefix/suffix of one."""
+        """Accept a full id or any unambiguous prefix/suffix of one.
+
+        Ids are single folder names under ``runs/`` (no ``/``, ``..``, or leading dot), so
+        a caller can't point the store at another folder (``../../etc``).
+        """
+        if not isinstance(run_id, str) or not run_id or not _SAFE_ID.match(run_id) or ".." in run_id:
+            raise RunNotFound(f"no run matches {run_id!r}")
         if self.run_dir(run_id).is_dir():
             return run_id
         matches = [p.name for p in self.runs_dir.iterdir() if p.is_dir() and (p.name.startswith(run_id) or p.name.endswith(run_id))]
@@ -230,6 +248,12 @@ class RunStore:
         run_id = self.resolve(run_id)
         result = self.ledger(run_id).verify()
         sig_path = self.run_dir(run_id) / "signature.json"
+        if not sig_path.exists() and result["ok"]:
+            events = self.ledger(run_id).events()
+            signer = events[0]["data"].get("signer") if events and events[0]["type"] == "run.started" else None
+            if signer and any(e["type"] == "run.ended" for e in events):
+                result["ok"] = False
+                result["error"] = f"run was ended by a bench that signs runs ({signer}) but has no signature.json (deleted?)"
         if sig_path.exists():
             from labframe.signing import verify_run_signature
 
@@ -258,10 +282,13 @@ class RunStore:
         return out[-limit:] if limit else out
 
     def write_table(self, run_id: str, name: str, rows: list[dict[str, Any]]) -> str:
+        _check_table_name(name)
         if not name.endswith(".csv"):
             name += ".csv"
         rel = f"data/{name}"
         path = self.run_dir(run_id) / rel
+        if path.is_symlink():
+            raise ValueError(f"refusing to write through a symlink: {rel}")
         columns: list[str] = []
         for row in rows:
             for k in row:
@@ -284,8 +311,8 @@ class RunStore:
         if not name.endswith(".csv"):
             name += ".csv"
         path = (self.run_dir(run_id) / name).resolve()
-        if self.run_dir(run_id).resolve() not in path.parents:
-            raise ValueError("path escapes the run folder")
+        if (self.run_dir(run_id) / "data").resolve() not in path.parents:
+            raise ValueError("path escapes the run's data folder")
         with path.open() as f:
             rows = list(csv.DictReader(f))
         out = []

@@ -119,14 +119,15 @@ class Ledger:
         """Events appended after byte ``offset``; returns them and the new offset."""
         if not self.path.exists():
             return [], offset
-        with self.path.open("rb") as f:
+        # Serialize with append: a partial line after the writer released the
+        # lock is a torn record. Never ignore a potentially lost stop.
+        with _locked(self.path), self.path.open("rb") as f:
             f.seek(offset)
             chunk = f.read()
-        complete, _, _partial = chunk.rpartition(b"\n")
-        if not complete and not chunk.endswith(b"\n"):
-            return [], offset
-        events = [json.loads(ln) for ln in complete.split(b"\n") if ln.strip()]
-        return events, offset + len(complete) + 1
+        if chunk and not chunk.endswith(b"\n"):
+            raise ValueError("incomplete final ledger record")
+        events = [json.loads(ln) for ln in chunk.split(b"\n") if ln.strip()]
+        return events, offset + len(chunk)
 
     def verify(self) -> dict[str, Any]:
         events = self.events()

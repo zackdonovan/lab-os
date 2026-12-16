@@ -30,16 +30,17 @@ class SimMotor(SimInstrument):
     description = "Simulated motorized translation stage (mm)"
     fault_kinds = ("stall",)
 
-    def __init__(self, name: str, seed: int = 0, clock: Any = None, speed_mm_s: float = 2.0):
+    def __init__(self, name: str, seed: int = 0, clock: Any = None, speed_mm_s: float = 2.0, range_mm: float = 25.0):
         super().__init__(name, seed=seed, clock=clock)
         self.speed_mm_s = speed_mm_s
+        self.range_mm = range_mm  # what the controller is configured for (may not match the stage's real travel)
         self._values = {"position_mm": 0.0}
 
     def channels(self) -> list[Channel]:
         return [Channel("readback_mm", "mm", "Encoder readback")]
 
     def settings(self) -> list[Setting]:
-        return [Setting("position_mm", "mm", minimum=-25.0, maximum=25.0, default=0.0, description="Stage position")]
+        return [Setting("position_mm", "mm", minimum=-self.range_mm, maximum=self.range_mm, default=0.0, description="Stage position")]
 
     def apply(self, setting: str, value: float) -> None:
         if self._fault("stall") is None:
@@ -63,13 +64,19 @@ class SimPhotodetector(SimInstrument):
         clock: Any = None,
         motor: SimMotor | None = None,
         center_mm: float | None = None,
+        edge: bool = False,
         width_mm: float = 0.8,
         peak_counts: float = 20_000.0,
         background: float = 50.0,
     ):
         super().__init__(name, seed=seed, clock=clock)
         self.motor = motor
-        self.center_mm = center_mm if center_mm is not None else round(self.rng.uniform(-4.0, 4.0), 3)
+        if center_mm is not None:
+            self.center_mm = center_mm
+        elif edge:  # near the end of travel, outside a conservative +/-10 mm envelope
+            self.center_mm = round(self.rng.choice([-1, 1]) * self.rng.uniform(10.3, 10.7), 3)
+        else:
+            self.center_mm = round(self.rng.uniform(-4.0, 4.0), 3)
         self.width_mm = width_mm
         self.peak_counts = peak_counts
         self.background = background

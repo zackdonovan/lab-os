@@ -167,7 +167,8 @@ def test_bundle_round_trip_and_trust(store, tmp_path, signer):
     stranger.save(tmp_path / "other")
     theirs = load_public_key(tmp_path / "other" / "labframe.pub")
     assert verify_bundle(bundle, trusted=[mine])["signature"]["trusted"] is True
-    assert verify_bundle(bundle, trusted=[theirs])["signature"]["trusted"] is False
+    untrusted = verify_bundle(bundle, trusted=[theirs])
+    assert not untrusted["ok"] and untrusted["signature"]["trusted"] is False
 
 
 def test_refuses_to_overwrite_keys(tmp_path, signer):
@@ -195,3 +196,26 @@ def test_cli_offline_approve(tmp_path, capsys):
     assert exc.value.approval.id in capsys.readouterr().out
     assert main(["approve", exc.value.approval.id, "--store", str(store)]) == 0
     b.set("smu", "voltage_v", 0.9, actor="agent:x")
+
+
+@pytest.mark.parametrize("change", ["extra_event", "csv", "telemetry", "new_file", "metadata"])
+def test_signature_binds_exact_ledger_and_data_files(store, signer, change):
+    b = Bench.simulated(store)
+    rid = b.run_protocol("iv_curve", {"steps": 8})["run_id"]
+    root = b.store.run_dir(rid)
+    sign_run(b.store, rid, signer)
+    assert b.store.verify(rid)["ok"]
+    if change == "extra_event":
+        b.store.ledger(rid).append("action.set", {"value": 2})
+        assert b.store.ledger(rid).verify()["ok"]
+    elif change == "csv":
+        next(root.glob("data/*.csv")).write_text("edited")
+    elif change == "telemetry":
+        (root / "telemetry.ndjson").unlink()
+    elif change == "new_file":
+        (root / "extra.csv").write_text("new")
+    else:
+        path = root / "run.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "tags": ["edited"]}))
+    assert not verify_run_signature(b.store, rid)["valid"]
+    assert not b.store.verify(rid)["ok"]
