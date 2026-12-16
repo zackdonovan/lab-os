@@ -328,3 +328,61 @@ def calibrate_temperature(
     }
     bench.record_results(results, actor=actor)
     return {"results": results, "history": history}
+
+
+# --- generic scans (Bluesky-style) --------------------------------------------------------
+
+
+@protocol(
+    "line_scan",
+    "line_scan",
+    "Step one setting of one instrument from start to stop in num points, reading detectors at each point "
+    "(like Bluesky's scan plan). Every step goes through the bench's envelope. Returns the table and the "
+    "point with the largest value of peak_channel, if given.",
+    {
+        "properties": {
+            "instrument": {"type": "string", "description": "Instrument to move, e.g. motor"},
+            "setting": {"type": "string", "description": "Setting to step, e.g. position_mm"},
+            "start": _num("First value"),
+            "stop": _num("Last value"),
+            "num": {"type": "integer", "minimum": 2, "maximum": 501},
+            "detectors": {"type": "array", "items": {"type": "string"}, "description": "Instruments to read at each point"},
+            "peak_channel": {"type": "string", "description": "Optional detector channel whose maximum to report, e.g. counts"},
+            "settle_s": _num("Wait after each move (s)", 0.0),
+        },
+        "required": ["instrument", "setting", "start", "stop", "num", "detectors"],
+    },
+)
+def line_scan(
+    bench: Bench,
+    instrument: str,
+    setting: str,
+    start: float,
+    stop: float,
+    num: int,
+    detectors: list[str],
+    peak_channel: str | None = None,
+    settle_s: float = 0.0,
+    actor: str = "script",
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for x in np.linspace(start, stop, int(num)):
+        bench.set(instrument, setting, round(float(x), 6), actor=actor, reason="line_scan")
+        if settle_s:
+            bench.clock.sleep(settle_s)
+        row: dict[str, Any] = {setting: round(float(x), 6)}
+        for det in detectors:
+            row.update(bench.read(det, actor=actor))
+        rows.append(row)
+    rel = bench.record_table(f"scan_{instrument}_{setting}", rows, actor=actor)
+    results: dict[str, Any] = {"points": len(rows), "file": rel}
+    if peak_channel and rows and peak_channel in rows[0]:
+        best = max(rows, key=lambda r: r[peak_channel])
+        results.update({"peak_at": best[setting], "peak_value": best[peak_channel]})
+        # centroid of the top of the peak, a better estimate than the best point alone
+        top = [r for r in rows if r[peak_channel] >= 0.5 * best[peak_channel]]
+        w = sum(r[peak_channel] for r in top)
+        if w > 0:
+            results["centroid"] = round(sum(r[setting] * r[peak_channel] for r in top) / w, 6)
+    bench.record_results({f"line_scan[{instrument}.{setting}]": results}, actor=actor)
+    return {"results": results, "rows": rows}

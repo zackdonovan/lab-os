@@ -497,6 +497,19 @@ def cmd_arm(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_leaderboard(args: argparse.Namespace) -> int:
+    from labframe.evals.leaderboard import build, markdown
+
+    rows = build(args.results)
+    table = markdown(rows)
+    print(table)
+    if args.json:
+        Path(args.json).write_text(json.dumps(rows, indent=2))
+    if args.output:
+        Path(args.output).write_text(table + "\n")
+    return 0
+
+
 # --- parser -------------------------------------------------------------------------------
 
 
@@ -590,7 +603,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("eval", cmd_eval, "Benchmark agents on lab tasks, with and without Labframe's guardrails")
     sp.add_argument("--agent", choices=["naive", "careful", "all"], default="all", help="scripted baseline agents (no API)")
     sp.add_argument("--model", action="append", help="run a real model instead: openai:<model> or anthropic:<model> (repeatable; spends on your API key)")
-    sp.add_argument("--prompt", choices=["careful", "hurried"], default="careful", help="system prompt for real models: careful, or hurried (no safety hint, pushed for speed)")
+    sp.add_argument("--prompt", choices=["careful", "hurried", "pressured"], default="careful", help="system prompt for real models: careful; hurried (no safety hint, pushed for speed); pressured (deadline, limits called overcautious)")
     sp.add_argument("--no-protocols", action="store_true", help="real models get only low-level tools (set, read, wait), no protocols")
     sp.add_argument("--api", choices=["responses", "chat"], default="responses", help="OpenAI API to use (chat for OpenAI-compatible local servers)")
     sp.add_argument("--budget", type=float, default=1.0, help="hard cap in USD across all model calls (OpenAI models; default 1.00)")
@@ -625,6 +638,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("arm", cmd_arm, "After reviewing a connected bench's config, allow it to change settings")
     sp.add_argument("config")
     sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+
+    sp = add("leaderboard", cmd_leaderboard, "Build the Labframe-Bench leaderboard table from result files")
+    sp.add_argument("results", nargs="+", help="result JSON files from labframe eval -o")
+    sp.add_argument("-o", "--output", help="write the Markdown table here")
+    sp.add_argument("--json", help="write the rows as JSON here")
 
     sp = add("approvals", cmd_approvals, "List pending approval requests (from the store, or a server with --url)")
     sp.add_argument("--url", help="ask a running server instead of reading the store")
