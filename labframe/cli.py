@@ -178,6 +178,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if sig and sig.get("valid"):
             who = "trusted key" if sig.get("trusted") else ("UNTRUSTED key" if trusted is not None else "key")
             line += f", signed by {sig['signer']} ({who} {sig['fingerprint']})"
+            if not sig.get("files_signed"):
+                line += ", legacy signature (tables and telemetry unverified)"
             if trusted is not None and not sig.get("trusted"):
                 v["ok"] = False
         elif trusted is not None and not sig:

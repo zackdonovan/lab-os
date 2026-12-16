@@ -125,6 +125,22 @@ def default_signer() -> Signer | None:
     return Signer.load(key) if key else None
 
 
+def _file_digests(root: Path) -> dict[str, str]:
+    """Bind the complete run, including raw readings and tables, to the signature."""
+    digests = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("a signed run cannot contain symbolic links")
+        if not path.is_file() or path == root / "signature.json" or path.name.endswith(".lock"):
+            continue
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        digests[path.relative_to(root).as_posix()] = digest.hexdigest()
+    return digests
+
+
 def sign_run(store: RunStore, run_id: str, signer: Signer) -> dict[str, Any]:
     run_id = store.resolve(run_id)
     chain = store.ledger(run_id).verify()
@@ -136,6 +152,7 @@ def sign_run(store: RunStore, run_id: str, signer: Signer) -> dict[str, Any]:
         "ledger_head": chain["head"],
         "events": chain["events"],
         "run_digest": run_digest(run),
+        "files_sha256": _file_digests(store.run_dir(run_id)),
         "signer": signer.signer,
         "signed_at": time.time(),
     }
@@ -170,14 +187,17 @@ def verify_run_signature(store: RunStore, run_id: str, trusted: list[dict[str, A
         pub_cls.from_public_bytes(raw).verify(base64.b64decode(sig["signature"]), canonical(payload).encode())
     except Exception:
         return {**out, "valid": False, "error": "signature does not match its payload (forged or altered)"}
-    events = store.ledger(run_id).events()
+    chain = store.ledger(run_id).verify()
     if payload["run_id"] != run_id:
         return {**out, "valid": False, "error": "signature belongs to another run"}
-    if len(events) < payload["events"] or events[payload["events"] - 1]["hash"] != payload["ledger_head"]:
+    if not chain["ok"] or chain["events"] != payload["events"] or chain["head"] != payload["ledger_head"]:
         return {**out, "valid": False, "error": "ledger differs from what was signed"}
     if run_digest(store.get(run_id).to_dict()) != payload["run_digest"]:
         return {**out, "valid": False, "error": "run.json (params/results/status) changed after signing"}
-    out["unsigned_events_after"] = len(events) - payload["events"]
+    out["files_signed"] = "files_sha256" in payload
+    if out["files_signed"] and payload["files_sha256"] != _file_digests(store.run_dir(run_id)):
+        return {**out, "valid": False, "error": "run files changed after signing"}
+    out["unsigned_events_after"] = 0
     out["valid"] = True
     out["error"] = None
     if trusted is not None:
@@ -212,4 +232,5 @@ def verify_bundle(bundle: str | os.PathLike[str], trusted: list[dict[str, Any]] 
             raise ValueError("a bundle must contain exactly one run")
         chain = store.ledger(runs[0]).verify()
         sig = verify_run_signature(store, runs[0], trusted=trusted)
-        return {"run_id": runs[0], "ledger": chain, "signature": sig, "ok": chain["ok"] and sig.get("valid", False)}
+        ok = chain["ok"] and sig.get("valid", False) and sig.get("trusted", True)
+        return {"run_id": runs[0], "ledger": chain, "signature": sig, "ok": ok}
