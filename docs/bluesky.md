@@ -9,8 +9,12 @@ driving, a person or an agent.
 
 ```bash
 pip install "labframe[bluesky]"
-python examples/bluesky_quickstart.py      # simulated ophyd devices, no hardware
+python examples/bluesky_quickstart.py        # simulated ophyd devices, no hardware
+python examples/bluesky_async_quickstart.py  # the same with ophyd-async devices
 ```
+
+Classic ophyd and [ophyd-async](https://blueskyproject.io/ophyd-async/) devices are both
+supported, in the same bench and the same plan; see [ophyd-async devices](#ophyd-async-devices).
 
 ## What it adds
 
@@ -88,6 +92,68 @@ Details:
   returns the positions, points, violations, and approvals needed, and moves nothing. The
   plan you pass is re-created from its generator function and arguments, not consumed.
 
+## ophyd-async devices
+
+ophyd-async devices (signals such as `soft_signal_rw`, `StandardReadable` devices,
+`ophyd_async.sim.SimMotor` / `SimPointDetector`, EPICS and Tango devices) go on the bench
+exactly like classic ones. Their methods are coroutines that must run in the event loop they
+were connected in, which should be the RunEngine's, so create the RunEngine **first**:
+
+```python
+from bluesky import RunEngine
+import bluesky.plans as bp
+from ophyd_async.core import init_devices
+from ophyd_async.epics.motor import Motor
+from labframe.bluesky import install, ophyd_bench
+
+RE = RunEngine({})                       # first: its event loop is the one devices live in
+with init_devices():                     # connects in the RunEngine's loop
+    m1 = Motor("XF:31ID-ES{Mtr:1}")
+    det = MyDetector("XF:31ID-ES{Det:1}")
+
+bench = ophyd_bench({"m1": m1, "det": det}, store=".labframe",
+                    envelopes={"m1": {"minimum": -5, "maximum": 5, "max_step": 1, "default": 0}})
+install(RE, bench, actor="human:zack")
+RE(bp.scan([det], m1, -1, 1, 11))        # checked, applied through the device's AsyncStatus, audited
+```
+
+You can mix classic ophyd and ophyd-async devices on one bench and in one plan.
+
+- **Settings and channels.** A movable device (a motor) gets a `position` setting and a
+  signal gets a `value` setting. Channels are the numeric keys of its `describe()`, with
+  units from the datakeys. A device that isn't connected yet is connected in the
+  RunEngine's loop when the bench is built (one already connected, real or mock, is left
+  alone).
+- **Device limits.** The envelope is intersected with `low_limit_travel` /
+  `high_limit_travel` signals (`ophyd_async.epics.motor.Motor` has them; equal limits mean
+  none) and with a signal's own control limits from `describe()`, and they're re-read
+  live, as for classic ophyd.
+- **How Labframe reaches the event loop.** The Bench is synchronous, and Labframe never
+  starts a second event loop:
+  - *Inside a plan*, the RunEngine calls `set` on its loop's thread. Labframe runs the
+    bench's checks there and hands back the device's `AsyncStatus` for the RunEngine to
+    await, so pause, abort, and emergency stop can land mid-move.
+  - *Outside a plan* (a script's `bench.set` or `guard(m1, bench).move(...)`, an agent's
+    tool, the emergency stop's safe defaults), Labframe submits the coroutine to the
+    RunEngine's loop with `asyncio.run_coroutine_threadsafe` and waits on the calling
+    thread.
+  - *Values the loop's own thread can't wait for.* The current position (for max-step
+    checks) and the device's limits come from a cache. Each plan refreshes it inside the
+    RunEngine (a `wait_for` message) before its dry run and again before every `set`. A
+    move made behind Labframe's back is still seen at the next step.
+- **Emergency stop.** `bench.emergency_stop()` aborts the RunEngine and drives the
+  devices to their defaults through the same loop. The RunEngine's cleanup `stop()` is
+  held back so it can't cut the safe move short. If the loop's thread has to wait for the
+  bench while the stop is still driving devices, the stop doesn't hold the bench against
+  it. Instead it starts the safe move and records it as `bluesky.move_unconfirmed`, and
+  the move completes once the loop is free. A plan whose move was superseded by the safe
+  move raises `SafetyError(rule="emergency_stop")` rather than a bare `FailedStatus`.
+- **Calling async devices yourself.** Use the RunEngine's loop, not `asyncio.run` (that
+  would be a second loop): `bluesky.run_engine.call_in_bluesky_event_loop(m1.locate())`,
+  or `asyncio.run_coroutine_threadsafe(coro, RE.loop)`. `bench.read(...)` on an async
+  device works from any thread except the loop's own (a RunEngine callback); there it
+  raises `RuntimeError` rather than deadlocking.
+
 ## How agents use it
 
 Add the plan tools to the same dispatcher that serves the bench's other tools, and serve it
@@ -130,6 +196,7 @@ All through public bluesky 1.16 extension points:
 | Hook | Used for |
 |---|---|
 | `RE.preprocessors[0]` (innermost) | sees the raw plan before it starts: opens the Labframe run, dry-runs a re-created copy, refuses or requests approval at the first motion message, reroutes sets on raw bench devices, stamps the start document |
+| `Msg("wait_for", ...)` (ophyd-async only) | refreshes the cached positions and limits of ophyd-async bench devices inside the RunEngine's loop, before the dry run and before each `set` |
 | `RE.msg_hook` (chained) | backstop: refuses a `set` on an unguarded device that didn't pass through Labframe (e.g. one added by a preprocessor outside it) |
 | `RE.subscribe` | start/descriptor/event/stop documents into the run ledger (events also into the run's telemetry) |
 | `RE.state_hook` (chained) | ends the Labframe run when the RunEngine returns to idle: success -> completed (or flagged if alerts fired), fail -> failed, abort -> aborted |
@@ -138,6 +205,20 @@ All through public bluesky 1.16 extension points:
 Accepted moves don't block the RunEngine: `GuardedDevice.set` runs the bench's checks,
 starts the move, and hands the device's status back for the RunEngine to wait on, so a
 pause, abort, or emergency stop can land mid-move.
+
+**Moves that fail after they start.** A status that fails after the move started (a
+tripped amplifier, a limit switch, a timeout) is recorded as an instrument fault. Labframe
+writes `instrument.fault` to the run and raises a critical alert, the bench drives the
+other instruments to their defaults, and it refuses that instrument until a person
+reconnects it (`bench.reconnect`). The run's record gets a note with the fault
+(`safety.last_run["fault"]`). The plan itself still fails through the RunEngine
+(`FailedStatus`). A status that fails because something stopped or superseded the move
+(the RunEngine's cleanup, a newer `set`, an abort, or an emergency stop) is not a fault.
+
+**Refusals outside a run.** A refusal made when no Labframe run is active, such as
+`guard(m1, bench).set(9)` in a script, is written to the bench's own ledger
+(`<store>/bench/ledger.ndjson`) as `bluesky.refused`. Inside a run it goes to the run's
+ledger, as before.
 
 ## What this does not cover
 
@@ -174,9 +255,16 @@ Python session that holds the raw devices.
   of the real one. The plan dry run is the rehearsal for Bluesky plans.
 - **One RunEngine per bench, one Labframe run at a time.** If a Labframe run is already active
   (an agent's `start_run`), plans log into it instead of opening their own.
-- **Async status failures** (a move that fails after it started) fail the plan through the
-  RunEngine, as usual, but are not recorded as bench instrument faults.
+- **ophyd-async specifics.** The checks made on the RunEngine's thread use positions and
+  limits read just before (at the plan's start and before each `set`), not at the exact
+  instant of the move. A Labframe-driven move on the loop's own thread that isn't inside a
+  plan, such as a safe state triggered from a RunEngine callback, is started but not
+  awaited. Build the bench after the RunEngine: `install` rebinds devices to its
+  RunEngine's loop and warns if they were set up in another one. `stage()`, `prepare()`,
+  and flyer/`StandardDetector` acquisition aren't checked by the bench, as for classic
+  ophyd. Mock-connected devices (`init_devices(mock=True)`) work, which is handy for
+  rehearsals.
 - `RE(...)` from a thread other than the main thread needs `RunEngine(context_managers=[])`
   (bluesky's Ctrl-C handler only installs on the main thread).
-- Tested with bluesky 1.16 and ophyd 1.11 (`ophyd.sim` devices). ophyd-async devices are not
-  wrapped by `OphydInstrument` yet.
+- Tested with bluesky 1.16, ophyd 1.11 (`ophyd.sim` devices) and ophyd-async 0.23
+  (`ophyd_async.sim` devices and soft signals).

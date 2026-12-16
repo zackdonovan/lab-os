@@ -37,12 +37,26 @@ The pieces:
   adds ``list_bluesky_plans``, ``check_bluesky_plan`` and ``run_bluesky_plan`` to a
   :class:`~labframe.agent.tools.ToolDispatcher`, so agents submit plans by name.
 
-Needs bluesky and ophyd (``pip install "labframe[bluesky]"``). Neither is imported
-until it is used.
+ophyd-async devices (``ophyd_async.core.Device``: signals, ``StandardReadable``,
+``ophyd_async.sim`` and EPICS/Tango devices) work the same way. Their methods are
+coroutines that must run in the event loop they were connected in, which is the
+RunEngine's: create the RunEngine first, connect the devices (``init_devices()``), and
+Labframe bridges to that loop. Under a plan, ``set`` runs on the loop's thread and the
+device's ``AsyncStatus`` goes back to the RunEngine; outside a plan (a script, an agent's
+tool, the emergency stop's safe defaults) Labframe submits coroutines to the loop with
+``asyncio.run_coroutine_threadsafe`` and waits for them on the calling thread, never on
+the loop's own thread. Values the bench needs on the loop's thread (the current position
+for a max-step check, the device's limits) come from a cache that each plan refreshes
+inside the RunEngine before its dry run and before every ``set``.
+
+Needs bluesky and ophyd or ophyd-async (``pip install "labframe[bluesky]"``). None of
+them is imported until it is used.
 """
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import contextlib
 import gc
 import inspect
@@ -68,7 +82,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("labframe")
 
-_INSTALL_HINT = 'install them with `pip install "labframe[bluesky]"` (or `pip install bluesky ophyd`)'
+_INSTALL_HINT = 'install them with `pip install "labframe[bluesky]"` (or `pip install bluesky ophyd ophyd-async`)'
 
 __all__ = [
     "GuardedDevice",
@@ -104,7 +118,11 @@ def _bluesky() -> Any:
 
 
 def _done_status() -> Any:
-    st = _ophyd().status.Status()
+    try:
+        import ophyd.status
+    except ImportError:  # an ophyd-async-only install
+        return _DoneStatus()
+    st = ophyd.status.Status()
     st.set_finished()
     return st
 
@@ -130,6 +148,154 @@ def _jsonable(value: Any) -> Any:
 
 
 # =========================================================================================
+# ophyd-async: detecting async devices and bridging to the RunEngine's event loop
+# =========================================================================================
+
+
+def _is_async(obj: Any) -> bool:
+    """True for an ophyd-async ``Device`` (signals included). Never imports ophyd_async itself."""
+    core = sys.modules.get("ophyd_async.core")
+    return core is not None and isinstance(obj, core.Device)
+
+
+def _is_async_signal(obj: Any) -> bool:
+    core = sys.modules.get("ophyd_async.core")
+    return core is not None and isinstance(obj, core.Signal)
+
+
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+async def _maybe_await(x: Any) -> Any:
+    return await x if inspect.isawaitable(x) else x
+
+
+class _LoopBusy(RuntimeError):
+    """The loop can't serve this call now: we are on its own thread, or it is blocked in Labframe."""
+
+
+class _LoopBridge:
+    """Runs coroutines in one event loop (the RunEngine's) from other threads, without deadlocking it.
+
+    * ``run(factory, timeout)`` from another thread submits ``factory()`` to the loop and
+      waits for the result. From the loop's own thread it raises :class:`_LoopBusy`
+      (blocking there would deadlock); callers fall back to cached values, or start the
+      operation without waiting for it.
+    * While the loop's thread is blocked in Labframe code (waiting for the bench lock, or
+      for a safe-state thread), :meth:`blocked` flags it, and a thread waiting in ``run``
+      stops waiting (its coroutine keeps going and finishes once the loop is free) rather
+      than holding the bench lock against the loop forever.
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop):
+        self.loop = loop
+        self._blocked = 0
+        self._mutex = threading.Lock()
+
+    def on_loop(self) -> bool:
+        return _running_loop() is self.loop
+
+    @contextmanager
+    def blocked(self) -> Iterator[None]:
+        if not self.on_loop():
+            yield
+            return
+        with self._mutex:
+            self._blocked += 1
+        try:
+            yield
+        finally:
+            with self._mutex:
+                self._blocked -= 1
+
+    def run(self, factory: Callable[[], Any], timeout: float | None, what: str = "operation") -> Any:
+        if self.on_loop():
+            raise _LoopBusy(f"{what}: can't wait for the RunEngine's event loop from its own thread")
+        if self.loop.is_closed() or not self.loop.is_running():
+            raise ConnectionError(f"{what}: the event loop these ophyd-async devices were connected in is not running")
+        fut = asyncio.run_coroutine_threadsafe(factory(), self.loop)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            try:
+                return fut.result(timeout=0.01)
+            except concurrent.futures.TimeoutError:
+                if self._blocked:
+                    fut.add_done_callback(lambda f, w=what: _log_late_failure(f, w))
+                    raise _LoopBusy(f"{what}: started, but the RunEngine's loop is busy; not waiting for it") from None
+                if deadline is not None and time.monotonic() > deadline:
+                    fut.cancel()
+                    raise TimeoutError(f"{what} did not complete within {timeout}s") from None
+
+
+def _log_late_failure(fut: Any, what: str) -> None:
+    try:
+        exc = fut.exception()
+    except BaseException:  # cancelled
+        return
+    if exc is not None:
+        logger.error("labframe: %s failed after Labframe stopped waiting for it: %s: %s", what, type(exc).__name__, exc)
+
+
+_BRIDGES: weakref.WeakKeyDictionary[Any, _LoopBridge] = weakref.WeakKeyDictionary()
+_BRIDGES_LOCK = threading.Lock()
+
+
+def _bridge_for(loop: asyncio.AbstractEventLoop) -> _LoopBridge:
+    with _BRIDGES_LOCK:
+        b = _BRIDGES.get(loop)
+        if b is None:
+            b = _BRIDGES[loop] = _LoopBridge(loop)
+        return b
+
+
+def _bluesky_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        from bluesky.run_engine import get_bluesky_event_loop
+    except ImportError:
+        return None
+    return get_bluesky_event_loop()
+
+
+@contextmanager
+def _bench_held(bench: Bench) -> Iterator[None]:
+    """Hold the bench lock. On an event loop's thread, flag the loop as blocked while waiting for it,
+    so a thread that holds the lock while it waits for that loop (an emergency stop driving
+    ophyd-async devices to their defaults) stops waiting and lets go."""
+    lock = bench._lock
+    if not lock.acquire(blocking=False):
+        loop = _running_loop()
+        if loop is None:
+            lock.acquire()
+        else:
+            with _bridge_for(loop).blocked():
+                lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _record_refusal(bench: Bench, data: dict[str, Any], actor: str) -> None:
+    """A refusal Labframe makes itself: in the active run's ledger, or (no run active) the bench ledger."""
+    data = {k: _jsonable(v) for k, v in data.items()}
+    bench.log_event("action.refused", data, actor=actor)  # the run's ledger if one is active; the live stream always
+    if bench.active_run is None:
+        _record_refusal_durably(bench, data, actor)
+
+
+def _record_refusal_durably(bench: Bench, data: dict[str, Any], actor: str) -> None:
+    """Outside a run, ``action.refused`` only reaches the live stream; keep it in the bench's own ledger too."""
+    try:
+        bench.state.record("bluesky.refused", {k: _jsonable(v) for k, v in data.items()}, actor=actor, ts=bench.clock.now())
+    except Exception:
+        logger.exception("labframe: could not record a refusal in the bench ledger")
+
+
+# =========================================================================================
 # OphydInstrument: an ophyd device as a Labframe instrument
 # =========================================================================================
 
@@ -141,6 +307,8 @@ def _is_settable(obj: Any) -> bool:
 
 
 def _is_positioner(obj: Any) -> bool:
+    if _is_async(obj):  # an ophyd-async Movable device (a motor), as opposed to a signal
+        return _is_settable(obj) and not _is_async_signal(obj)
     return _is_settable(obj) and hasattr(type(obj), "position")
 
 
@@ -182,6 +350,42 @@ def device_range(obj: Any) -> tuple[float | None, float | None] | None:
     return max(r[0] for r in ranges), min(r[1] for r in ranges)
 
 
+def _intersect(ranges: list[tuple[float, float]]) -> tuple[float | None, float | None] | None:
+    if not ranges:
+        return None
+    lo, hi = max(r[0] for r in ranges), min(r[1] for r in ranges)
+    return (lo if math.isfinite(lo) else None), (hi if math.isfinite(hi) else None)
+
+
+async def _async_device_range(obj: Any) -> tuple[float | None, float | None] | None:
+    """The range an ophyd-async object enforces: ``low/high_limit_travel`` signals (EPICS motor
+    convention: equal limits mean none) and a signal's own control limits from ``describe()``."""
+    ranges: list[tuple[float, float]] = []
+    lo_sig, hi_sig = getattr(obj, "low_limit_travel", None), getattr(obj, "high_limit_travel", None)
+    if lo_sig is not None and hi_sig is not None and callable(getattr(lo_sig, "get_value", None)):
+        lo, hi = _limit_value(await lo_sig.get_value()), _limit_value(await hi_sig.get_value())
+        if lo is not None and hi is not None and lo < hi:
+            ranges.append((lo, hi))
+    if _is_async_signal(obj) and callable(getattr(obj, "describe", None)):
+        for d in (await obj.describe()).values():
+            control = ((d.get("limits") or {}).get("control") or {}) if isinstance(d, dict) else {}
+            lo, hi = _limit_value(control.get("low")), _limit_value(control.get("high"))
+            if lo is not None and hi is not None and lo < hi:
+                ranges.append((lo, hi))
+            elif lo is not None or hi is not None:
+                ranges.append((lo if lo is not None else -math.inf, hi if hi is not None else math.inf))
+    return _intersect(ranges)
+
+
+async def _async_position(obj: Any) -> Any:
+    """An ophyd-async object's current value: a signal's ``get_value()``, a movable's ``locate()`` readback."""
+    if callable(getattr(obj, "get_value", None)):
+        return await obj.get_value()
+    if callable(getattr(obj, "locate", None)):
+        return (await _maybe_await(obj.locate()))["readback"]
+    return None
+
+
 def _clip(setting: Setting, rng: tuple[float | None, float | None] | None) -> Setting:
     """``setting`` with its range narrowed to ``rng`` (never widened). A non-overlap refuses everything."""
     if rng is None:
@@ -201,7 +405,7 @@ class _Capture:
 
 
 class OphydInstrument(Instrument):
-    """An ophyd device (or signal) whose readings are Labframe channels and whose settable parts are settings.
+    """An ophyd or ophyd-async device (or signal) whose readings are Labframe channels and whose settable parts are settings.
 
     In a bench config::
 
@@ -218,19 +422,26 @@ class OphydInstrument(Instrument):
       returns: hinted and normal fields). Give ``channels`` as a list of keys, or a mapping
       ``{labframe_name: data_key}``, to choose or rename.
     * **Settings** default to the device itself when it is settable: ``position`` for a
-      positioner, ``value`` for a signal. Each entry in ``settings`` may name a
-      ``component`` (dotted attribute path, ``""`` for the device itself) and any
-      :class:`~labframe.instruments.Setting` envelope field.
+      positioner (an ophyd-async ``Movable`` device such as a motor), ``value`` for a
+      signal. Each entry in ``settings`` may name a ``component`` (dotted attribute path,
+      ``""`` for the device itself) and any :class:`~labframe.instruments.Setting` envelope field.
     * **Envelope rule.** The effective minimum/maximum is the config's intersected with the
-      component's own ``limits`` and ``low_limit_travel``/``high_limit_travel``, re-read on
-      every check, so it is never looser than the device (including after bench
-      ``envelope:`` overrides).
-    * ``apply`` does ``component.set(value).wait(timeout)``; an exception or timeout raises
+      component's own ``limits`` and ``low_limit_travel``/``high_limit_travel`` (signals, for
+      ophyd-async motors; plus an ophyd-async signal's control limits), re-read on every
+      check, so it is never looser than the device (including after bench ``envelope:`` overrides).
+    * ``apply`` does ``component.set(value).wait(timeout)`` (ophyd-async: awaits the
+      ``AsyncStatus`` in the RunEngine's loop); an exception or timeout raises
       :class:`OSError`, so the Bench records a fault and goes to its safe state. A refusal
       by the device itself (``LimitError``/``ValueError``) is re-raised as ``ValueError``.
-      When called through a :class:`GuardedDevice` the move is not waited for here: the
-      status goes back to the RunEngine, which waits for it without blocking the bench.
+      When called through a :class:`GuardedDevice` under a RunEngine the move is not
+      waited for here: the status goes back to the RunEngine, which waits for it without
+      blocking the bench.
     * ``read`` triggers the device first (if ``trigger=True`` and it is triggerable).
+
+    ophyd-async devices: ``loop`` is the event loop they were connected in (default: the
+    current bluesky event loop, i.e. the most recent RunEngine's; :func:`install` rebinds to
+    its RunEngine's loop). A device that isn't connected yet is connected (``connect=True``)
+    in that loop. ``read`` cannot be called on the loop's own thread.
     """
 
     kind = "ophyd"
@@ -249,9 +460,10 @@ class OphydInstrument(Instrument):
         kind: str | None = None,
         model: str | None = None,
         description: str = "",
+        loop: asyncio.AbstractEventLoop | None = None,
+        connect: bool = True,
     ):
         super().__init__(name)
-        _ophyd()
         if (device is None) == (device_class is None):
             raise ValueError(f"{name}: give exactly one of `device` (an ophyd object or import path) or `device_class`")
         self._owns = False
@@ -269,24 +481,103 @@ class OphydInstrument(Instrument):
         self.device = device
         self.timeout = float(timeout)
         self.trigger = bool(trigger)
+        self.is_async = _is_async(device)
+        self._bridge: _LoopBridge | None = None
+        if self.is_async:
+            loop = loop or _bluesky_loop()
+            if loop is None:
+                raise RuntimeError(
+                    f"{name}: {type(device).__name__} is an ophyd-async device, which runs in the RunEngine's event loop: "
+                    "create the RunEngine first (and connect the device with init_devices()), or pass loop=RE.loop"
+                )
+            self._bridge = _bridge_for(loop)
+            if connect:
+                self._connect()
+        else:
+            _ophyd()
         self.kind = kind or ("positioner" if _is_positioner(device) else "signal" if _is_settable(device) else "detector")
         self.model = model or type(device).__name__
-        self.simulated = type(device).__module__.startswith("ophyd.sim")
-        self.description = description or f"ophyd {type(device).__name__} {getattr(device, 'name', '')!r}"
+        self.description = description or f"{'ophyd-async' if self.is_async else 'ophyd'} {type(device).__name__} {getattr(device, 'name', '')!r}"
         self._lock = threading.RLock()
         self._tls = threading.local()
         self._last_range: dict[str, tuple[float | None, float | None] | None] = {}
+        self._desc: dict[str, Any] = {}
+        self.unconfirmed: list[dict[str, Any]] = []  # moves started but not waited for (the loop was busy)
         self._channel_keys, self._units = self._resolve_channels(channels)
+        mod = type(device).__module__
+        self.simulated = mod.startswith(("ophyd.sim", "ophyd_async.sim")) or (
+            self.is_async and bool(self._desc) and all(str(d.get("source", "")).startswith("soft://") for d in self._desc.values())
+        )
         self._setting_specs = self._resolve_settings(settings)
+        if self.is_async:
+            self._refresh_now()
         for sname, spec in self._setting_specs.items():  # validate the config against the device's limits now
             intersect_envelope(self.name, sname, spec, self._device_range(sname))
+
+    # --- ophyd-async plumbing ---------------------------------------------------------
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop | None:
+        """The event loop an ophyd-async device runs in (None for classic ophyd)."""
+        return self._bridge.loop if self._bridge is not None else None
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        if self.is_async:
+            self._bridge = _bridge_for(loop)
+
+    def on_loop(self) -> bool:
+        """True on the thread running this device's event loop (where nothing may block)."""
+        return self._bridge is not None and self._bridge.on_loop()
+
+    def _run(self, factory: Callable[[], Any], what: str, timeout: float | None = None) -> Any:
+        assert self._bridge is not None
+        return self._bridge.run(factory, self.timeout if timeout is None else timeout, f"{self.name}: {what}")
+
+    def _connect(self) -> None:
+        dev = self.device
+        task = getattr(dev, "_connect_task", None)
+        if getattr(dev, "_mock", None) is not None or (task is not None and task.done() and not task.cancelled() and task.exception() is None):
+            return  # already connected (for real or in mock mode): leave it as it is
+        try:
+            self._run(lambda: dev.connect(timeout=self.timeout), "connect()")
+        except Exception as exc:
+            raise ConnectionError(f"{self.name}: connecting {getattr(dev, 'name', dev)!r} failed: {type(exc).__name__}: {exc}") from exc
+
+    async def refresh(self) -> None:
+        """Re-read every setting's live value and the device's limits (ophyd-async; runs in the device's loop).
+
+        Never raises: values that can't be read keep their last known value. Labframe runs this
+        inside the RunEngine before each plan's dry run and before each ``set``, so the checks
+        made on the loop's thread (which can't wait for the device) use fresh values.
+        """
+        for sname, spec in self._setting_specs.items():
+            try:
+                obj = self._component(spec["component"])
+                v = await asyncio.wait_for(_async_position(obj), self.timeout)
+                if isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(float(v)):
+                    self._values[sname] = float(v)
+                self._last_range[sname] = await asyncio.wait_for(_async_device_range(obj), self.timeout)
+            except Exception as exc:
+                logger.debug("%s: refreshing %s failed: %s: %s", self.name, sname, type(exc).__name__, exc)
+
+    def _refresh_now(self) -> None:
+        if self.on_loop():
+            return  # cached values stand until the next refresh inside the RunEngine
+        try:
+            self._run(self.refresh, "refresh")
+        except Exception as exc:
+            logger.debug("%s: refresh failed: %s", self.name, exc)
 
     # --- config -----------------------------------------------------------------------
     def _describe(self) -> dict[str, Any]:
         try:
-            return dict(self.device.describe())
+            if self.is_async:
+                desc = dict(self._run(self.device.describe, "describe()"))
+            else:
+                desc = dict(self.device.describe())
         except Exception as exc:
             raise ConnectionError(f"{self.name}: describe() on {getattr(self.device, 'name', self.device)!r} failed: {exc}") from exc
+        self._desc = desc
+        return desc
 
     def _resolve_channels(self, channels: list[str] | dict[str, str] | None) -> tuple[dict[str, str], dict[str, str]]:
         desc = self._describe()
@@ -315,6 +606,17 @@ class OphydInstrument(Instrument):
     def default_setting_name(self) -> str:
         return "position" if _is_positioner(self.device) else "value"
 
+    def _unit_of(self, obj: Any) -> str:
+        if not self.is_async:
+            return str(getattr(obj, "egu", "") or "")
+        if not callable(getattr(obj, "describe", None)):
+            return ""
+        try:
+            desc = self._desc if obj is self.device else self._run(obj.describe, "describe()")
+        except Exception:
+            return ""
+        return next((str(d.get("units") or "") for d in desc.values()), "")
+
     def _resolve_settings(self, settings: dict[str, dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
         if settings is None:
             settings = {self.default_setting_name(): {}} if _is_settable(self.device) else {}
@@ -330,11 +632,19 @@ class OphydInstrument(Instrument):
                 what = spec["component"] or getattr(self.device, "name", "the device")
                 raise ValueError(f"{self.name}: setting {sname!r}: {what!r} is not settable")
             if "unit" not in spec:
-                spec["unit"] = str(getattr(obj, "egu", "") or "")
+                spec["unit"] = self._unit_of(obj)
             out[sname] = spec
         return out
 
     def _device_range(self, sname: str) -> tuple[float | None, float | None] | None:
+        if self.is_async:
+            if not self.on_loop():
+                try:
+                    obj = self._component(self._setting_specs[sname]["component"])
+                    self._last_range[sname] = self._run(lambda: _async_device_range(obj), "reading limits")
+                except Exception:
+                    pass  # keep the last known limits
+            return self._last_range.get(sname)
         try:
             rng = device_range(self._component(self._setting_specs[sname]["component"]))
         except Exception:
@@ -372,11 +682,16 @@ class OphydInstrument(Instrument):
         dev = self.device
         with self._lock:
             try:
-                if self.trigger and callable(getattr(dev, "trigger", None)):
-                    st = dev.trigger()
-                    if st is not None and hasattr(st, "wait"):
-                        st.wait(self.timeout)
-                reading = dev.read()
+                if self.is_async:
+                    reading = self._run(self._aread, "trigger and read")
+                else:
+                    if self.trigger and callable(getattr(dev, "trigger", None)):
+                        st = dev.trigger()
+                        if st is not None and hasattr(st, "wait"):
+                            st.wait(self.timeout)
+                    reading = dev.read()
+            except _LoopBusy as exc:  # not the device's fault: don't let the bench record one
+                raise RuntimeError(f"{self.name}: can't read an ophyd-async device now ({exc}); read it from a plan (bps.rd / trigger_and_read)") from exc
             except Exception as exc:
                 raise OSError(f"{self.name}: reading {getattr(dev, 'name', dev)!r} failed: {type(exc).__name__}: {exc}") from exc
         out: dict[str, float] = {}
@@ -386,6 +701,12 @@ class OphydInstrument(Instrument):
             out[cname] = as_float(reading[key]["value"], f"{self.name}.{cname}")
         return out
 
+    async def _aread(self) -> dict[str, Any]:
+        dev = self.device
+        if self.trigger and callable(getattr(dev, "trigger", None)):
+            await _maybe_await(dev.trigger())
+        return dict(await _maybe_await(dev.read()))
+
     def apply(self, setting: str, value: float) -> None:
         spec = self._setting_specs.get(setting)
         if spec is None:
@@ -393,6 +714,9 @@ class OphydInstrument(Instrument):
         obj = self._component(spec["component"])
         cap: _Capture | None = getattr(self._tls, "capture", None)
         where = f"{self.name}.{setting}"
+        if self.is_async:
+            self._apply_async(obj, setting, value, cap, where)
+            return
         try:
             status = obj.set(value, **(cap.kwargs if cap is not None else {}))
         except ValueError as exc:  # includes ophyd's LimitError: the device itself refused the value
@@ -410,6 +734,42 @@ class OphydInstrument(Instrument):
         except Exception as exc:
             raise OSError(f"{where}: moving to {value!r} did not complete within {self.timeout}s: {type(exc).__name__}: {exc}") from exc
 
+    def _apply_async(self, obj: Any, setting: str, value: float, cap: _Capture | None, where: str) -> None:
+        if self.on_loop():
+            # On the loop's thread (a GuardedDevice under the RunEngine, or a bench call made from a callback
+            # there): start the move, which needs this running loop, and never block it.
+            try:
+                status = obj.set(value, **(cap.kwargs if cap is not None else {}))
+            except ValueError as exc:
+                raise ValueError(f"{where}: the device refused {value!r}: {exc}") from exc
+            except Exception as exc:
+                raise OSError(f"{where}: set({value!r}) failed: {type(exc).__name__}: {exc}") from exc
+            self._values[setting] = float(value)
+            if cap is not None:
+                cap.status = status
+            elif status is not None and callable(getattr(status, "add_callback", None)):
+                logger.info("%s: set(%r) started on the RunEngine's loop thread; not waiting for it", where, value)
+                status.add_callback(lambda st: st.success or logger.error("%s: set(%r) failed: %s", where, value, _status_exception(st)))
+            return
+
+        async def move() -> None:
+            await _maybe_await(obj.set(value, **(cap.kwargs if cap is not None else {})))
+
+        try:
+            self._run(move, f"set({value!r})")
+        except _LoopBusy as exc:  # started; the loop's thread is waiting for the bench, so don't hold the bench for it
+            self._values[setting] = float(value)
+            self.unconfirmed.append({"instrument": self.name, "setting": setting, "value": float(value), "why": str(exc)})
+            logger.warning("%s: %s", where, exc)
+            return
+        except ValueError as exc:
+            raise ValueError(f"{where}: the device refused {value!r}: {exc}") from exc
+        except Exception as exc:
+            if "limit" in type(exc).__name__.lower():  # ophyd-async's MotorLimitsError: the device refused before moving
+                raise ValueError(f"{where}: the device refused {value!r}: {exc}") from exc
+            raise OSError(f"{where}: moving to {value!r} failed or did not complete within {self.timeout}s: {type(exc).__name__}: {exc}") from exc
+        self._values[setting] = float(value)
+
     @contextmanager
     def _capturing(self, kwargs: dict[str, Any]) -> Iterator[_Capture]:
         """Within this block (on this thread), apply() hands back the status instead of waiting for it."""
@@ -422,7 +782,14 @@ class OphydInstrument(Instrument):
             self._tls.capture = prev
 
     def current_settings(self) -> dict[str, float]:
-        """Each setting's live value (a positioner's ``position``, a signal's ``get()``), else the last one set."""
+        """Each setting's live value (a positioner's ``position``, a signal's ``get()``), else the last one set.
+
+        ophyd-async: read through the device's loop from other threads; on the loop's own
+        thread, the values cached by the last :meth:`refresh` (or the last value set).
+        """
+        if self.is_async:
+            self._refresh_now()
+            return dict(self._values)
         out = dict(self._values)
         for sname, spec in self._setting_specs.items():
             try:
@@ -434,12 +801,23 @@ class OphydInstrument(Instrument):
                 out[sname] = float(v)
         return out
 
+    def describe_device(self) -> dict[str, Any]:
+        """The device's ``describe()`` (cached for ophyd-async devices, whose describe is a coroutine)."""
+        return dict(self._desc) if self.is_async else dict(self.device.describe())
+
     def close(self) -> None:
-        if self._owns:
+        if self._owns and callable(getattr(self.device, "destroy", None)):
             try:
                 self.device.destroy()
             except Exception:
                 logger.debug("%s: destroying %r failed", self.name, self.device, exc_info=True)
+
+
+def _status_exception(st: Any) -> BaseException | None:
+    try:
+        return st.exception()
+    except BaseException as exc:  # cancelled, or a status that raises instead
+        return exc
 
 
 def ophyd_bench(
@@ -448,15 +826,17 @@ def ophyd_bench(
     *,
     envelopes: dict[str, dict[str, Any]] | None = None,
     timeout: float = 30.0,
+    loop: Any = None,
     **bench_kwargs: Any,
 ) -> Bench:
-    """A Bench of ophyd devices: ``{"m1": m1, "det": det}``.
+    """A Bench of ophyd and/or ophyd-async devices: ``{"m1": m1, "det": det}``.
 
     ``envelopes[name]`` is the envelope of that device's own setting (``position`` for a
     positioner, ``value`` for a signal), e.g. ``{"minimum": -5, "maximum": 5, "max_step": 1,
     "approval_above": 4, "default": 0}``. For several settings per device, pass an
-    :class:`OphydInstrument` as the value instead. Other keyword arguments go to
-    :class:`~labframe.bench.Bench` (``approval_actors``, ``interlocks``, ``armed``, ...).
+    :class:`OphydInstrument` as the value instead. ``loop`` is the event loop ophyd-async
+    devices were connected in (default: the current RunEngine's). Other keyword arguments go
+    to :class:`~labframe.bench.Bench` (``approval_actors``, ``interlocks``, ``armed``, ...).
     """
     from labframe.bench import Bench
 
@@ -476,9 +856,9 @@ def ophyd_bench(
             if not _is_settable(dev):
                 raise ValueError(f"{name}: an envelope was given but {getattr(dev, 'name', dev)!r} is not settable")
             default = "position" if _is_positioner(dev) else "value"
-            instruments[name] = OphydInstrument(name, dev, settings={default: dict(env)}, timeout=timeout)
+            instruments[name] = OphydInstrument(name, dev, settings={default: dict(env)}, timeout=timeout, loop=loop)
         else:
-            instruments[name] = OphydInstrument(name, dev, timeout=timeout)
+            instruments[name] = OphydInstrument(name, dev, timeout=timeout, loop=loop)
     bench_kwargs.setdefault("name", "bluesky-bench")
     return Bench(instruments, store, **bench_kwargs)
 
@@ -576,6 +956,7 @@ class GuardedDevice:
         self._instrument = instrument
         self._setting = setting
         self.actor = actor
+        self._epoch = 0  # bumped by every set and stop: a failed status from an older epoch isn't a fault
 
     # --- identity ---------------------------------------------------------------------
     @property
@@ -630,31 +1011,81 @@ class GuardedDevice:
     def set(self, value: Any, *args: Any, **kwargs: Any) -> Any:
         actor = self._actor()
         value = _number(value)
-        safety = _SAFETY.get(self._bench)
+        bench = self._bench
+        safety = _SAFETY.get(bench)
         plan = safety._plan.name if safety is not None and safety._plan is not None else None
         reason = f"bluesky plan {plan}" if plan else "bluesky set"
         if args:
             raise TypeError(f"{self.name}.set takes one positional value; got extra {args!r}")
         if self._setting is None:
             exc = SafetyError(f"{self.name} has no writable setting on the bench (instrument {self._instrument!r})", rule="not_settable")
-            self._bench.log_event(
-                "action.refused",
-                {"instrument": self._instrument, "setting": None, "value": _jsonable(value), "rule": exc.rule, "message": str(exc), "reason": reason},
-                actor=actor,
-            )
+            _record_refusal(bench, {"instrument": self._instrument, "setting": None, "value": value, "rule": exc.rule, "message": str(exc), "reason": reason}, actor)
             raise exc
-        inst = self._bench.instrument(self._instrument)
+        inst = bench.instrument(self._instrument)
+        # Hand the device's status back (the RunEngine waits for it) for classic ophyd, and for ophyd-async
+        # on the RunEngine's loop thread; off that thread an ophyd-async move is awaited by apply().
+        capture = isinstance(inst, OphydInstrument) and (not inst.is_async or inst.on_loop())
+        status = None
         try:
-            if isinstance(inst, OphydInstrument):
-                with inst._capturing(kwargs) as cap:  # refusals (SafetyError, ApprovalRequired) raise here, device untouched
-                    self._bench.set(self._instrument, self._setting, value, actor=actor, reason=reason)
-                return cap.status if cap.status is not None else _done_status()
-            self._bench.set(self._instrument, self._setting, value, actor=actor, reason=reason)
-            return _done_status()
+            with _bench_held(bench):
+                self._epoch += 1
+                epoch = self._epoch
+                if capture:
+                    assert isinstance(inst, OphydInstrument)
+                    with inst._capturing(kwargs) as cap:  # refusals (SafetyError, ApprovalRequired) raise here, device untouched
+                        bench.set(self._instrument, self._setting, value, actor=actor, reason=reason)
+                    status = cap.status
+                else:
+                    bench.set(self._instrument, self._setting, value, actor=actor, reason=reason)
         except SafetyError as exc:
+            if bench.active_run is None:  # the bench logged it to the live stream only
+                attempt = {"instrument": self._instrument, "setting": self._setting, "value": value, "reason": reason, "rule": exc.rule, "message": str(exc)}
+                _record_refusal_durably(bench, attempt, actor)
             if exc.rule == "emergency_stop" and safety is not None:
                 safety._handle_stop(exc.details, remote=True)  # no-op if this process already handled that stop
             raise
+        if status is None:
+            return _done_status()
+        if callable(getattr(status, "add_callback", None)):
+            status.add_callback(lambda st: self._on_status_done(st, epoch, value, actor))
+        return status
+
+    def _on_status_done(self, status: Any, epoch: int, value: Any, actor: str) -> None:
+        """A move that fails after it started is an instrument fault, unless something stopped or superseded it."""
+        try:
+            if status.success:
+                return
+        except Exception:
+            return
+        exc = _status_exception(status)
+        if epoch != self._epoch:  # stopped (RunEngine cleanup, pause) or superseded by a newer set: not a fault
+            return
+        if exc is None or isinstance(exc, (asyncio.CancelledError, concurrent.futures.CancelledError)) or type(exc).__name__ in ("StoppedError", "CancelledError"):
+            return
+        safety = _SAFETY.get(self._bench)
+        if safety is not None and safety._plan is not None and safety._plan.abort_requested:
+            return
+        bench, name, setting = self._bench, self._instrument, self._setting
+
+        def record() -> None:
+            try:
+                if bench.stopped is not None:  # an emergency stop interrupted it
+                    return
+                with bench._lock:
+                    if name in bench.faults:
+                        return
+                    err = OSError(f"{name}.{setting}: the move to {value!r} failed after it started: {type(exc).__name__}: {exc}")
+                    fault = bench._fault(name, err, actor, during=f"set {setting}={value}")
+                if safety is not None and safety._plan is not None:
+                    safety._plan.fault = str(fault)
+            except Exception:
+                logger.exception("labframe: recording the fault of %s failed", name)
+
+        # Not on the status's callback thread (the RunEngine's loop, or ophyd's): the safe state moves devices.
+        t = threading.Thread(target=record, name="labframe-bluesky-fault", daemon=True)
+        if safety is not None:
+            safety._helpers.append(t)
+        t.start()
 
     def move(self, position: Any, wait: bool = True, timeout: float | None = None, **kwargs: Any) -> Any:
         st = self.set(position, **kwargs)
@@ -667,16 +1098,28 @@ class GuardedDevice:
         if hasattr(st, "wait"):
             st.wait(getattr(self._bench.instrument(self._instrument), "timeout", None))
 
-    def check_value(self, value: Any) -> None:
-        """Raise if ``value`` is outside the bench envelope's range (or the device's own check)."""
+    def check_value(self, value: Any) -> Any:
+        """Raise if ``value`` is outside the bench envelope's range (or the device's own check).
+
+        An ophyd-async device's own check is a coroutine: on the RunEngine's loop it is returned
+        for the RunEngine to await; elsewhere it is run in the device's loop.
+        """
         if self._setting is None:
             raise SafetyError(f"{self.name} has no writable setting on the bench", rule="not_settable")
-        self._bench.instrument(self._instrument).setting(self._setting).check(_number(value), None)
+        inst = self._bench.instrument(self._instrument)
+        inst.setting(self._setting).check(_number(value), None)
         own = getattr(self._device, "check_value", None)
-        if callable(own):
-            own(value)
+        if not callable(own):
+            return None
+        res = own(value)
+        if inspect.isawaitable(res):
+            if not isinstance(inst, OphydInstrument) or inst.on_loop() or inst._bridge is None:
+                return res
+            return inst._run(lambda: _maybe_await(res), "check_value()")
+        return res
 
     def _guarded_stop(self, *, success: bool = False) -> Any:
+        self._epoch += 1  # whatever the status of the last set says now, it wasn't a fault
         # After an emergency stop the bench drives this setting to its default; a RunEngine
         # cleanup stop() arriving later must not cut that safe move short.
         if self._setting is not None and self._bench.stopped is not None:
@@ -872,11 +1315,35 @@ _MOTION = frozenset({"set", "kickoff", "prepare"})
 _MAX_POSITIONS = 1000
 
 
-def _fake_reading(obj: Any, value: float | None, cache: dict[int, Any]) -> Any:
+def _describe_for_dry_run(bench: Bench, obj: Any) -> dict[str, Any]:
+    """``obj.describe()`` without waiting on the RunEngine's loop from its own thread.
+
+    ophyd-async describes are coroutines: a bench device's is cached; otherwise it is run in
+    the bluesky loop when called from another thread (check_plan from a script), or, on the
+    loop's thread (a plan's lookahead), approximated from the device's hints.
+    """
+    raw = obj.device if isinstance(obj, GuardedDevice) else obj
+    if _is_async(raw):
+        for inst in bench.instruments.values():
+            if isinstance(inst, OphydInstrument) and inst.device is raw and inst._desc:
+                return inst.describe_device()
+    res = obj.describe()
+    if not inspect.isawaitable(res):
+        return dict(res)
+    loop = _bluesky_loop()
+    if loop is not None and not _bridge_for(loop).on_loop():
+        return dict(_bridge_for(loop).run(lambda: _maybe_await(res), 10.0, "describe() for a dry run"))
+    if inspect.iscoroutine(res):
+        res.close()
+    fields_ = list((getattr(obj, "hints", None) or {}).get("fields", [])) or [getattr(obj, "name", "value")]
+    return {f: {"dtype": "number", "shape": [], "source": "labframe-dry-run"} for f in fields_}
+
+
+def _fake_reading(obj: Any, value: float | None, cache: dict[int, Any], bench: Bench | None = None) -> Any:
     desc = cache.get(id(obj))
     if desc is None:
         try:
-            desc = dict(obj.describe())
+            desc = _describe_for_dry_run(bench, obj) if bench is not None else dict(obj.describe())
         except Exception:
             return None
         cache[id(obj)] = desc
@@ -966,11 +1433,15 @@ def _walk(bench: Bench, gen: Any, actor: str, *, actor_for: Callable[[Any], str]
         elif cmd == "trigger":
             resp = _DoneStatus()
         elif cmd == "read":
-            resp = _fake_reading(obj, sim_obj.get(id(obj)), describe_cache)
+            resp = _fake_reading(obj, sim_obj.get(id(obj)), describe_cache, bench)
         elif cmd == "locate":
             p = sim_obj.get(id(obj))
             if p is None:
-                p = getattr(obj, "position", None) if hasattr(type(obj), "position") else None
+                target = _find(bench, obj)
+                if target is not None and target[1] is not None:  # the bench's (cached, for ophyd-async) value
+                    p = bench.instrument(target[0]).current_settings().get(target[1])
+                elif hasattr(type(obj), "position"):
+                    p = getattr(obj, "position", None)
             resp = {"setpoint": p, "readback": p}
         elif cmd == "open_run":
             resp = str(uuid.uuid4())
@@ -1084,6 +1555,8 @@ class _PlanState:
     abort_requested: bool = False
     watch_stop: threading.Event | None = None
     refusal: str | None = None
+    fresh: Any = None  # the re-created copy of the plan for the dry run
+    fault: str | None = None
 
 
 def _outcome_of(exc: BaseException) -> str:
@@ -1164,6 +1637,9 @@ class LabframeSafety:
         self._handled_stops: set[tuple[Any, Any, Any]] = set()
         self._abort_thread: threading.Thread | None = None
         self._safe_thread: threading.Thread | None = None
+        self._helpers: list[threading.Thread] = []  # fault recorders started during the current plan
+        loop = getattr(RE, "loop", None)
+        self._bridge: _LoopBridge | None = _bridge_for(loop) if loop is not None else None
 
     # --- install / uninstall -----------------------------------------------------------
     def install(self) -> LabframeSafety:
@@ -1172,6 +1648,15 @@ class LabframeSafety:
             raise RuntimeError("Labframe is already installed on this RunEngine; call uninstall() first")
         if self.bench in _SAFETY:
             raise RuntimeError("this bench is already installed on another RunEngine")
+        if self._bridge is not None:
+            for name, inst in self.bench.instruments.items():
+                if isinstance(inst, OphydInstrument) and inst.is_async and inst.loop is not self._bridge.loop:
+                    logger.warning(
+                        "labframe: %s's ophyd-async device was set up in another event loop than this RunEngine's; "
+                        "using the RunEngine's (create the RunEngine before connecting devices)",
+                        name,
+                    )
+                    inst.bind_loop(self._bridge.loop)
         self.RE.preprocessors.insert(0, self._preprocess)
         self._token = self.RE.subscribe(self._on_document)
         self._prev_state_hook = self.RE.state_hook
@@ -1241,11 +1726,39 @@ class LabframeSafety:
             t.join(timeout=10)
         return self._guarded(plan)
 
+    def _async_instruments(self) -> list[OphydInstrument]:
+        return [i for i in self.bench.instruments.values() if isinstance(i, OphydInstrument) and i.is_async]
+
+    def _async_target(self, obj: Any) -> OphydInstrument | None:
+        if isinstance(obj, GuardedDevice) and obj.bench is self.bench:
+            inst = self.bench.instruments.get(obj.instrument)
+            if isinstance(inst, OphydInstrument) and inst.is_async:
+                return inst
+        return None
+
+    def _refresh_msg(self, insts: list[OphydInstrument]) -> Any:
+        """A message that has the RunEngine await each instrument's refresh() in its own loop."""
+        from bluesky.utils import Msg
+
+        async def refresh_all() -> None:
+            await asyncio.gather(*(i.refresh() for i in insts))
+
+        return Msg("wait_for", None, [refresh_all], timeout=max(i.timeout for i in insts) * 2)
+
     def _guarded(self, plan: Any) -> Any:
         st = self._begin(plan)
         resp: Any = None
         exc: BaseException | None = None
         try:
+            insts = self._async_instruments() if self.lookahead else []
+            if insts:  # ophyd-async positions and limits, read in the RunEngine's loop, for the dry run
+                try:
+                    yield self._refresh_msg(insts)
+                except GeneratorExit:
+                    raise
+                except BaseException as e:
+                    exc = e
+            self._check(st)
             while True:
                 try:
                     msg = plan.throw(exc) if exc is not None else plan.send(resp)
@@ -1253,16 +1766,26 @@ class LabframeSafety:
                     st.outcome = "success"
                     return stop.value
                 exc, resp = None, None
-                msg, refusal = self._screen(st, msg)
+                with _bench_held(self.bench):
+                    msg, refusal = self._screen(st, msg)
                 if refusal is not None:
                     exc = refusal  # thrown into the plan, so its own cleanup runs
                     continue
+                target = self._async_target(msg.obj) if msg.command == "set" else None
+                if target is not None:  # fresh position and limits for this step's checks
+                    try:
+                        yield self._refresh_msg([target])
+                    except GeneratorExit:
+                        raise
+                    except BaseException as e:
+                        exc = e
+                        continue
                 try:
                     resp = yield msg
                 except GeneratorExit:
                     raise
                 except BaseException as e:  # from the RunEngine (failed set, abort, ...): hand it to the plan
-                    exc = e
+                    exc = self._translate(e)
         except GeneratorExit:
             st.outcome = st.outcome or "abort"
             plan.close()
@@ -1271,6 +1794,21 @@ class LabframeSafety:
             st.outcome = _outcome_of(e)
             raise
 
+    def _translate(self, exc: BaseException) -> BaseException:
+        """A move that failed because the emergency stop superseded or stopped it is the emergency stop."""
+        if type(exc).__name__ != "FailedStatus":
+            return exc
+        stopped = self.bench.stopped
+        if stopped is None:
+            return exc
+        err = SafetyError(
+            f"the plan's move was interrupted by the emergency stop ({stopped.get('reason')}); a person must reset the bench",
+            rule="emergency_stop",
+            details=dict(stopped),
+        )
+        err.__cause__ = exc
+        return err
+
     def _begin(self, plan: Any) -> _PlanState:
         b = self.bench
         if self._plan is not None:  # a previous call's run was never closed (state_hook replaced?)
@@ -1278,16 +1816,30 @@ class LabframeSafety:
         name = _plan_name(plan)
         st = _PlanState(name=name, actor=self._override or self.actor)
         self._plan = st
-        if b.active_run is None:
-            run = b.start_run(name, params={"source": "bluesky", "plan": name}, tags=["bluesky"], actor=st.actor)
-            st.run_id, st.owned = run.run_id, True
-        else:
-            st.run_id = b.active_run.run_id
-            b._log("bluesky.plan_started", {"plan": name}, actor=st.actor)
-        if not self.lookahead:
-            st.lookahead_error = "lookahead is turned off for this RunEngine"
-        else:
-            fresh = recreate_plan(plan)
+        self._helpers = []
+        with _bench_held(b):
+            if b.active_run is None:
+                run = b.start_run(name, params={"source": "bluesky", "plan": name}, tags=["bluesky"], actor=st.actor)
+                st.run_id, st.owned = run.run_id, True
+            else:
+                st.run_id = b.active_run.run_id
+                b._log("bluesky.plan_started", {"plan": name}, actor=st.actor)
+            if self.lookahead:
+                st.fresh = recreate_plan(plan)  # before the plan starts
+        if self.poll_s:
+            st.watch_stop = threading.Event()
+            threading.Thread(target=self._watch, args=(st,), name="labframe-bluesky-estop-watch", daemon=True).start()
+        return st
+
+    def _check(self, st: _PlanState) -> None:
+        """Dry-run the re-created plan against the bench (on the RunEngine's thread, before the plan's first message)."""
+        b = self.bench
+        name = st.name
+        with _bench_held(b):
+            if not self.lookahead:
+                st.lookahead_error = "lookahead is turned off for this RunEngine"
+                return
+            fresh, st.fresh = st.fresh, None
             if fresh is None:
                 st.lookahead_error = "the plan could not be re-created for a dry run (already started, or not built by a generator function)"
                 b._log("bluesky.plan_unchecked", {"plan": name, "why": st.lookahead_error}, actor=st.actor)
@@ -1317,14 +1869,10 @@ class LabframeSafety:
                         },
                         actor=st.actor,
                     )
-        if self.poll_s:
-            st.watch_stop = threading.Event()
-            threading.Thread(target=self._watch, args=(st,), name="labframe-bluesky-estop-watch", daemon=True).start()
-        return st
 
     def _refuse(self, st: _PlanState, rule: str, message: str, data: dict[str, Any] | None = None) -> SafetyError:
         details = {k: _jsonable(v) for k, v in (data or {}).items()}
-        self.bench.log_event("action.refused", {**details, "rule": rule, "message": message, "plan": st.name}, actor=st.actor)
+        _record_refusal(self.bench, {**details, "rule": rule, "message": message, "plan": st.name}, st.actor)
         st.refusal = message
         return SafetyError(message, rule=rule, details=details)
 
@@ -1482,9 +2030,21 @@ class LabframeSafety:
             return
         if st.watch_stop is not None:
             st.watch_stop.set()
-        t = self._safe_thread
-        if t is not None and t.is_alive() and t is not threading.current_thread():
-            t.join(timeout=120)
+        # Let the safe state after a remote emergency stop, and any fault being recorded, land in this
+        # run's ledger first. Usually on the RunEngine's loop thread: flag it as blocked meanwhile, so
+        # those threads stop waiting on ophyd-async moves (which need this loop) instead of deadlocking.
+        waits = [t for t in [self._safe_thread, *self._helpers] if t is not None and t.is_alive() and t is not threading.current_thread()]
+        with self._bridge.blocked() if self._bridge is not None else contextlib.nullcontext():
+            for t in waits:
+                t.join(timeout=120)
+        self._helpers = []
+        with _bench_held(self.bench):
+            for inst in self._async_instruments():
+                while inst.unconfirmed:
+                    self.bench._log("bluesky.move_unconfirmed", inst.unconfirmed.pop(0), actor="system")
+            self._end(st, interrupted)
+
+    def _end(self, st: _PlanState, interrupted: bool) -> None:
         outcomes = list(st.exit_statuses) + [st.outcome or "abort"]
         if interrupted:
             status: str | None = "interrupted"
@@ -1495,8 +2055,8 @@ class LabframeSafety:
         else:
             status = None  # completed, or flagged if alerts fired
         b = self.bench
-        note = f"Refused: {st.refusal}" if st.refusal else None
-        record = {"plan": st.name, "actor": st.actor, "run_id": st.run_id, "uids": list(st.uids), "events": dict(st.events), "refusal": st.refusal}
+        note = f"Refused: {st.refusal}" if st.refusal else (f"Instrument fault: {st.fault}" if st.fault else None)
+        record = {"plan": st.name, "actor": st.actor, "run_id": st.run_id, "uids": list(st.uids), "events": dict(st.events), "refusal": st.refusal, "fault": st.fault}
         if st.owned and b.active_run is not None and b.active_run.run_id == st.run_id:
             run = b.end_run(status=status, results={"bluesky_events": dict(st.events)} if st.events else None, actor=st.actor, note=note)
             record["status"] = run.status
