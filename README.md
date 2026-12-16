@@ -63,7 +63,7 @@ install(RE, bench, actor="human:zack")
 RE(bp.scan([det], m1, -1, 1, 11))     # unchanged plans; an out-of-envelope scan is refused before anything moves
 ```
 
-Plans are dry-run before their first move, so a scan that would leave the envelope is refused with nothing moved. An agent's plan above an approval threshold stops with the request id. `bench.emergency_stop()` from any thread, process, dashboard, or agent aborts the RunEngine and drives devices to safe defaults. Device limits are intersected with config, so Labframe is never looser than ophyd. Agents get `check_bluesky_plan` and `run_bluesky_plan` tools. See [docs/bluesky.md](docs/bluesky.md); tested with ophyd's simulated devices and a real `RunEngine`.
+It's tested over real EPICS Channel Access against caproto IOCs (motor records with soft limits, limit switches, killed and hung IOCs), and with ophyd-async devices. Plans are dry-run before their first move, so a scan that would leave the envelope is refused with nothing moved. An agent's plan above an approval threshold stops with the request id. `bench.emergency_stop()` from any thread, process, dashboard, or agent aborts the RunEngine and drives devices to safe defaults. Device limits are intersected with config, so Labframe is never looser than ophyd. Agents get `check_bluesky_plan` and `run_bluesky_plan` tools. See [docs/bluesky.md](docs/bluesky.md); tested with ophyd's simulated devices and a real `RunEngine`.
 
 ## Connect a real instrument
 

@@ -83,11 +83,13 @@ Labframe is a software layer. Keep the instrument's own limits (current limit, O
 | Profile | Instrument | Verified |
 |---|---|---|
 | `labframe-pico-rig` | Labframe reference rig (Pico/Arduino) | Against the virtual rig; not yet on a physical board |
-| `siglent-spd3303` | Siglent SPD3303X/X-E, CH1 | Commands from the programming manual; not yet run on hardware |
-| `rigol-dp800` | Rigol DP800 series, CH1 | Commands from the programming guide; not yet run on hardware |
-| `keithley-2400` | Keithley 2400 SourceMeter | Commands from the reference manual; not yet run on hardware |
-| `keysight-344xx` | Keysight/Agilent 344xx DMMs | Commands from the programming guide; not yet run on hardware |
+| `siglent-spd3303` | Siglent SPD3303X/X-E, CH1 | Against a protocol-level emulator written from the manual, including its command-pacing quirk; not yet on hardware |
+| `rigol-dp800` | Rigol DP800 series, CH1 | Against a protocol-level emulator written from the manual; not yet on hardware |
+| `keithley-2400` | Keithley 2400 SourceMeter | Against a protocol-level emulator (compliance, FORM:ELEM, error queue, +803); not yet on hardware |
+| `keysight-344xx` | Keysight/Agilent 344xx DMMs | Against a protocol-level emulator written from the manual; not yet on hardware |
 | `generic-scpi` | anything that answers `*IDN?` | Identify only; add channels and settings yourself |
+
+EPICS motor records, detectors and temperature controllers run as real IOCs over Channel Access in CI. See [realistic-testing.md](realistic-testing.md) for what each stand-in models, and what it doesn't.
 
 ## Writing a profile
 
