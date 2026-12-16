@@ -8,7 +8,7 @@ limits, approvals, and emergency stop, and is recorded under the name of whoever
 driving, a person or an agent.
 
 ```bash
-pip install "labframe[bluesky]"
+pip install -e ".[bluesky]"  # from the checkout, Python 3.11+ for ophyd-async
 python examples/bluesky_quickstart.py        # simulated ophyd devices, no hardware
 python examples/bluesky_async_quickstart.py  # the same with ophyd-async devices
 ```
@@ -82,13 +82,11 @@ Details:
   bound, Labframe commands the device's `stop()`, fails the status with `TimeoutError` (the
   plan ends with `FailedStatus`), and records an instrument fault, as for any move that
   fails after it starts. A stalled axis with no device-level timeout no longer hangs a plan.
-- **Arrival is checked, not assumed.** A motor's move status says "done" wherever the
-  axis stopped (EPICS `.DMOV` = 1 after a `.STOP`, a stall, a retry limit). After a move
-  it waits for (`bench.set`, the safe state after an emergency stop or a fault), `apply`
-  compares the readback with the target. Off by more than the tolerance, `bench.set`
-  faults the instrument, and the safe state's `action.safe_state` entry for it carries an
-  `error` ("stopped short ...") instead of counting as applied; an entry without `error`
-  means the readback was confirmed. Positioners are checked by default, signals when you
+- **Arrival checks.** A motor can report done after another client writes `.STOP`.
+  Before a guarded status succeeds, Labframe compares readback with target. A short
+  move fails the plan and faults the instrument. A direct `bench.set` also faults,
+  and a failed safe return appears as an `error` on that `action.safe_state` entry.
+  Positioners are checked by default, signals when you
   give a tolerance; `verify=False` turns it off. The tolerance is the setting's
   `tolerance` (also accepted in `ophyd_bench` envelopes), else the instrument's
   `tolerance`, else the device's retry deadband if it exposes one (ophyd-async's EPICS
@@ -289,10 +287,7 @@ Python session that holds the raw devices.
   refused by the bench.
 - **Interlocks and rate limits** depend on live readings and timing, so they are checked at
   each step as it runs, not in the dry run.
-- **Arrival checks cover the moves Labframe waits for** (`bench.set`, safe states). A plan's
-  own moves are judged by the device's status, which the RunEngine waits on. A plan step
-  that stops short (an operator's `.STOP`) isn't flagged by Labframe, as in plain Bluesky.
-  The default tolerance comes from what the device exposes. Set `tolerance` per setting
+- **Arrival depends on trustworthy readback.** Check the device's resolution and set `tolerance` per setting
   when the readback legitimately settles further away (a motor record's `.RDBD`, a
   temperature controller's band).
 - **Move bounds are wall-clock and per move.** The bound derived from velocity assumes the

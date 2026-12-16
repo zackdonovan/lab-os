@@ -135,7 +135,7 @@ the EPICS tests skip instead of risking the real network.
   With no device timeout, Labframe's own bound fails it: `.STOP` is written, the plan fails
   with `TimeoutError`, the motor is faulted, and the rest goes safe. The bound can come
   from the instrument, `install(..., move_timeout=)`, or the motor's `.VELO`/`.ACCL`.
-- A limit switch hit fails the move.
+- A limit switch hit fails the move. A second CA client stopping a scan short also fails the plan before the next point.
 - A hung IOC is an instrument fault, not a hang.
 
 ## SCPI: protocol-level instrument emulators
@@ -144,8 +144,7 @@ Each emulator follows its instrument's programming manual: the command tree (sho
 long forms, optional nodes, `;` compound commands), reply formats, the error queue with
 the instrument's codes and messages, settable ranges, and the physics that matters for
 safety. Each one has a `profile_id` matching `labframe/profiles`. It logs every line it
-receives and whether it was a query, so a test can prove that `labframe connect` only
-queried, or that a refusal never reached the instrument. `EmulatorServer` serves an
+receives and whether it was a query, so tests can distinguish queries from initialization writes and verify that refused moves never reached the instrument. `EmulatorServer` serves an
 emulator over TCP, or over a pty for instruments with RS-232. It is built on
 `FakeScpiServer`, so its cable-pull, delay, partial-reply, and garbage faults apply too.
 
@@ -201,7 +200,7 @@ reference):
 **What the tests cover** (`tests/test_emulated_instruments.py`):
 
 - For each instrument, the real `labframe.hardware.connect` selects the matching profile,
-  probes with queries only, and writes a disarmed config. Then arm, set, and read through
+  probes and writes a disarmed config. The Keithley profile sends setup commands before reading. Its output-off +803 error is a clean refusal after the query timeout. Then arm, set, and read through
   the Bench, including CV to CC transitions and Keithley compliance clamping.
 - Envelope refusals never reach the emulator.
 - Read-back verification catches a setpoint the device ignored, clamped, or refused.
@@ -232,13 +231,3 @@ reference):
   alarm-handler interactions.
 - **Facility safety systems**: EPS/PSS, hardware interlocks, and motor controller limit
   logic. Labframe sits above these and does not replace them.
-
-## Labframe gaps these stand-ins expose
-
-The strict `xfail` tests are gaps Labframe still has. Once a gap is fixed, its test will
-XPASS and fail CI, so flip it to a normal test.
-
-- **A query the instrument refuses looks like a dead link** (`test_keithley_read_with_output_off_should_be_a_clean_refusal`).
-  The 2400 answers `:READ?` with its output off by queuing +803 and sending nothing back.
-  `ScpiInstrument` doesn't read `SYST:ERR?` after a timeout, so the bench faults a healthy
-  instrument, and `connect`'s probe spends about 10 s retrying.

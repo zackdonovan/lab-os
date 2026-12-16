@@ -163,7 +163,9 @@ class ScpiInstrument(Instrument):
                 spec["write"] = {float(k): v for k, v in spec["write"].items()}
             elif "{value" not in spec["write"]:
                 raise ValueError(f"{self.name}: setting {sname!r} write command must contain '{{value}}' (or be a value->command map)")
-            unknown = set(spec) - set(_SETTING_FIELDS) - {"write", "query", "scale", "tolerance"}
+            if "status_bit" in spec and (type(spec["status_bit"]) is not int or not 0 <= spec["status_bit"] < 64):
+                raise ValueError(f"{self.name}.{sname}: status_bit must be an integer between 0 and 63")
+            unknown = set(spec) - set(_SETTING_FIELDS) - {"write", "query", "scale", "tolerance", "status_bit"}
             if unknown:
                 raise ValueError(f"{self.name}: setting {sname!r} has unknown keys {sorted(unknown)}")
         return {k: dict(v) for k, v in settings.items()}
@@ -288,6 +290,15 @@ class ScpiInstrument(Instrument):
                 out[cname] = value * float(spec.get("scale", 1.0))
         return out
 
+    @staticmethod
+    def _readback(raw: str, spec: dict[str, Any]) -> float:
+        if "status_bit" in spec:
+            word = int(raw.strip(), 16)
+            if word < 0:
+                raise ValueError("negative instrument status word")
+            return float((word >> spec["status_bit"]) & 1)
+        return parse_number(raw) * float(spec.get("scale", 1.0))
+
     def apply(self, setting: str, value: float) -> None:
         spec = self._setting_specs.get(setting)
         if spec is None:
@@ -307,12 +318,13 @@ class ScpiInstrument(Instrument):
                 # or a half-dead link can't leave us believing a setting that isn't there.
                 raw = self.query(spec["query"])
                 try:
-                    actual = parse_number(raw) * float(spec.get("scale", 1.0))
+                    actual = self._readback(raw, spec)
                 except ValueError:
                     actual = float("nan")
                 tol = float(spec.get("tolerance", max(1e-6, 0.005 * abs(float(value)), 1e-3 * abs(float(spec.get("maximum") or 0)))))
                 if not abs(actual - float(value)) <= tol:
                     self._synced = False
+                    self._values.pop(setting, None)
                     raise WriteNotConfirmed(f"{self.name}.{setting}: wrote {value}, device reports {raw!r}")
                 self._values[setting] = actual
                 return
@@ -352,7 +364,7 @@ class ScpiInstrument(Instrument):
                         continue
                     try:
                         raw = self.query(spec["query"])
-                        self._values[sname] = parse_number(raw) * float(spec.get("scale", 1.0))
+                        self._values[sname] = self._readback(raw, spec)
                     except Exception:
                         self._synced = False  # try again next time (device may be off)
             return dict(self._values)

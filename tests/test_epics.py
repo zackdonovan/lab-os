@@ -567,3 +567,18 @@ def test_hung_ioc_is_an_instrument_fault_not_a_hang(beamline):
         assert "det" in bench.faults and iocs.get("LF:tc:SP") == 25.0
     finally:
         iocs.resume("detector")
+
+
+def test_external_stop_during_plan_is_detected_before_next_point(beamline):
+    def interrupt():
+        if wait_for(lambda: beamline.iocs.motor("m1").moving, every=0.002):
+            caput("LF:m1.STOP", 1)
+
+    t = threading.Thread(target=interrupt, daemon=True)
+    t.start()
+    with pytest.raises(FailedStatus) as err:
+        beamline.RE(bp.scan([beamline.det], beamline.m1, 1.8, 1.9, 2))
+    t.join(5)
+    assert "stopped short" in str(err.value.__cause__)
+    assert beamline.val_writes() == [1.8]
+    assert "m1" in beamline.bench.faults

@@ -597,3 +597,26 @@ def test_arrival_tolerance_is_configurable(tmp_path):
     noverify.device.short_by = 0.5
     noverify.apply("position", 0.9)  # verify=False: trusts the status
     assert noverify.device.position == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize("invalid", [0, -1, float("inf"), float("nan")])
+def test_invalid_move_bounds_fail_before_motion(invalid):
+    with pytest.raises(ValueError, match="move_timeout"):
+        OphydInstrument("motor", SynAxis(name="motor"), move_timeout=invalid)
+
+
+def test_guarded_short_move_fails_before_next_plan_step(tmp_path):
+    from bluesky.utils import FailedStatus
+
+    motor = ShortAxis(name="sh")
+    motor.short_by = 0.2
+    bench = ophyd_bench({"sh": motor}, store=tmp_path, envelopes={"sh": {"minimum": -1, "maximum": 1}})
+    engine = RunEngine({})
+    safety = install(engine, bench, poll_s=None)
+    try:
+        with pytest.raises(FailedStatus) as err:
+            engine(bps.mv(motor, 0.8))
+        assert "stopped short" in str(err.value.__cause__)
+        assert "sh" in bench.faults and safety.last_run["status"] == "failed"
+    finally:
+        safety.uninstall()

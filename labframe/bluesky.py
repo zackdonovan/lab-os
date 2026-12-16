@@ -458,6 +458,12 @@ def _call_stop(stop: Callable[..., Any]) -> Any:
         return stop()
 
 
+def _positive_bound(value: float, field: str) -> float:
+    if isinstance(value, bool) or not math.isfinite(value) or not 0 < value <= threading.TIMEOUT_MAX:
+        raise ValueError(f"{field} must be positive, finite and within the system timer range")
+    return float(value)
+
+
 class _BoundedStatus:
     """A device's status with a deadline.
 
@@ -467,10 +473,11 @@ class _BoundedStatus:
     of waiting forever. Anything else (``watch``, ``target``, ...) is the device's status.
     """
 
-    def __init__(self, inner: Any, timeout: float, on_timeout: Callable[[], None], message: str):
+    def __init__(self, inner: Any, timeout: float, on_timeout: Callable[[], None], message: str, verify: Callable[[], None] | None = None):
         self._inner = inner
         self._timeout = float(timeout)
         self._on_timeout = on_timeout
+        self._verify = verify
         self._message = message
         self._lock = threading.Lock()
         self._event = threading.Event()
@@ -538,7 +545,21 @@ class _BoundedStatus:
         except Exception:
             ok = False
         exc = None if ok else (_status_exception(st) or RuntimeError(f"{self._message}: the device's status failed"))
-        self._finish(exc, from_inner=True)
+        if ok and self._verify is not None:
+            # Don't block a CA callback or the RunEngine loop while waiting
+            # for a lagging readback. The move deadline stays in force.
+            threading.Thread(target=self._confirm, name="labframe-arrival", daemon=True).start()
+        else:
+            self._finish(exc, from_inner=True)
+
+    def _confirm(self) -> None:
+        try:
+            assert self._verify is not None
+            self._verify()
+        except Exception as exc:
+            self._finish(exc, from_inner=True)
+        else:
+            self._finish(None, from_inner=True)
 
     def _expire(self) -> None:
         with self._lock:
@@ -664,11 +685,11 @@ class OphydInstrument(Instrument):
                 raise ConnectionError(f"{name}: could not construct {cls!r}: {exc}") from exc
             self._owns = True
         self.device = device
-        self.timeout = float(timeout) if timeout is not None else _IO_TIMEOUT  # reads, connects, refreshes
-        # An explicit `timeout` bounds moves too (as it always has); `move_timeout` bounds moves only.
-        self.move_timeout: float | None = float(move_timeout) if move_timeout is not None else (float(timeout) if timeout is not None else None)
-        self.default_move_timeout = float(default_move_timeout)
-        self.tolerance = float(tolerance) if tolerance is not None else None
+        self.timeout = _positive_bound(timeout, "timeout") if timeout is not None else _IO_TIMEOUT
+        self.move_timeout = _positive_bound(move_timeout, "move_timeout") if move_timeout is not None else timeout
+        self.default_move_timeout = _positive_bound(default_move_timeout, "default_move_timeout")
+        self.tolerance = _positive_bound(tolerance, "tolerance") if tolerance is not None else None
+        self._motion_id: dict[str, object] = {}
         self.verify = verify
         self._inflight: dict[str, Any] = {}  # setting -> the device's status of a move handed to the RunEngine
         self._motion: dict[str, dict[str, Any]] = {}  # ophyd-async: velocity etc., cached by refresh()
@@ -935,6 +956,7 @@ class OphydInstrument(Instrument):
         cap = ctx if ctx is not None and ctx.capture else None  # hand the status back rather than wait for it
         kwargs = ctx.kwargs if ctx is not None else {}
         where = f"{self.name}.{setting}"
+        self._motion_id[setting] = object()  # a stale deadline can't stop a new safe-return move
         if self.is_async:
             self._apply_async(obj, setting, value, ctx, cap, kwargs, where)
             return
@@ -1032,7 +1054,9 @@ class OphydInstrument(Instrument):
             return float(ctx.fallback)
         velocity, accel = self._motion_parameters(setting)
         if velocity is not None and velocity > 0 and current is not None and math.isfinite(current):
-            return 2.0 * (abs(float(value) - current) / velocity + 2.0 * max(accel or 0.0, 0.0)) + _MOVE_MARGIN_S
+            derived = 2.0 * (abs(float(value) - current) / velocity + 2.0 * max(accel or 0.0, 0.0)) + _MOVE_MARGIN_S
+            if derived <= threading.TIMEOUT_MAX:
+                return derived
         return self.default_move_timeout
 
     def _motion_parameters(self, setting: str) -> tuple[float | None, float | None]:
@@ -1139,13 +1163,37 @@ class OphydInstrument(Instrument):
                 st._call_stop_on_failure = False
 
     def _bounded(self, status: Any, obj: Any, setting: str, value: float, bound: float, where: str) -> Any:
-        """``status`` with a deadline of ``bound`` seconds (unchanged if it is already done or has no callbacks)."""
-        if status is None or not callable(getattr(status, "add_callback", None)) or getattr(status, "done", False):
-            return status
+        """Return success to the RunEngine only once the readback confirms arrival."""
+        verify = self._verify_wanted(obj, setting)
+        if status is None or not callable(getattr(status, "add_callback", None)):
+            if not verify:
+                return status
+            status = _done_status()
+        token = self._motion_id[setting]
+
+        def on_timeout() -> None:
+            if self._motion_id.get(setting) is token:
+                self._stop_component(obj, where)
+
+        def confirm() -> None:
+            if not self.is_async:
+                self._check_arrived(obj, setting, value, where)
+                return
+            tol = self.tolerance_for(setting, value)
+            deadline = time.monotonic() + _SETTLE_S
+            while True:
+                rb = self._run(lambda: _async_position(obj), "verify arrival")
+                rb = _limit_value(rb) if not isinstance(rb, bool) else None
+                if rb is not None and abs(rb - value) <= tol:
+                    return
+                if time.monotonic() >= deadline:
+                    raise OSError(self._short_message(where, value, rb, tol))
+                time.sleep(0.02)
+
         if not self.is_async:
             self._inflight[setting] = status
         message = f"{where}: the move to {value!r} did not complete within {bound:g}s; Labframe commanded stop()"
-        return _BoundedStatus(status, bound, lambda: self._stop_component(obj, where), message)
+        return _BoundedStatus(status, bound, on_timeout, message, confirm if verify else None)
 
     def _stop_component(self, obj: Any, where: str) -> None:
         """Command ``obj.stop()`` (best effort, never blocks on an ophyd-async device's loop)."""
@@ -1370,7 +1418,7 @@ class GuardedDevice:
         self._instrument = instrument
         self._setting = setting
         self.actor = actor
-        self.move_timeout = None if move_timeout is None else float(move_timeout)  # beats the instrument's and the install's bound
+        self.move_timeout = None if move_timeout is None else _positive_bound(move_timeout, "move_timeout")  # beats the instrument's and the install's bound
         self._epoch = 0  # bumped by every set and stop: a failed status from an older epoch isn't a fault
 
     # --- identity ---------------------------------------------------------------------
@@ -2053,7 +2101,7 @@ class LabframeSafety:
         self.require_lookahead = require_lookahead
         self.poll_s = poll_s
         self.max_messages = max_messages
-        self.move_timeout = None if move_timeout is None else float(move_timeout)
+        self.move_timeout = None if move_timeout is None else _positive_bound(move_timeout, "move_timeout")
         self.last_run: dict[str, Any] | None = None
         self._override: str | None = None
         self._plan: _PlanState | None = None

@@ -33,11 +33,11 @@ labframe connect /dev/ttyACM0 -o rig.yaml
 labframe connect tcp://192.168.1.50:5025 -o psu.yaml --name psu --set voltage_v.maximum=12
 ```
 
-`connect` takes five steps, and the only thing it ever sends the device is queries:
+Review the profile **before connecting**. A probe can send initialization writes even on a disarmed bench. The Keithley 2400 profile selects source and measurement modes and the Pico profile sets firmware limits and a watchdog. Isolate the load before setup.
 
 1. **Identify.** It sends `*IDN?`, then times the reply.
 2. **Match a profile.** The profile supplies the instrument's commands, transport settings (baud rate, terminations, pacing), start-up commands, a conservative starting envelope, and a simulated twin. Pass `--profile` to choose one yourself, or a YAML file of your own.
-3. **Probe, read-only.** It takes three readings of every channel and reads back every setting. It warns you if the device is *already* outside the envelope, for example a supply sitting at 12 V when the envelope allows 5 V.
+3. **Initialize and probe.** It takes three readings of every channel and reads back every setting. It warns you if the device is *already* outside the envelope, for example a supply sitting at 12 V when the envelope allows 5 V.
 4. **Write a disarmed config** (`armed: false`). The bench can read, record, and stream, but refuses every setting change.
 5. **Dry run on the simulated twin.** It checks that in-envelope changes are accepted and out-of-envelope ones refused, without touching the device.
 
@@ -48,6 +48,10 @@ Open the config and check each setting's envelope against **your** device under 
 ```bash
 labframe arm rig.yaml          # shows the envelopes and asks you to confirm; records who armed it
 ```
+
+Use a dedicated store for each physical setup. `--config` honors its `store` unless an explicit `--store` overrides it. Switching stores changes the stop and approval history.
+
+For SCPI profiles with an `output` switch, enabling it checks fresh readbacks of all other setpoints against ranges, interlocks and required leases. A 3 A factory current limit on a supply capped at 0.5 A will block enable until corrected. This assumes exclusive control and doesn't constrain the electrical transient at turn-on.
 
 ## 5. Use it
 

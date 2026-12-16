@@ -178,14 +178,17 @@ def test_siglent_pacing_quirk_is_handled_by_the_profile_and_fails_without_it(ser
         assert "device reports '1.000'" in str(err.value)
         assert "CH1:VOLT 2.000" in emu.dropped and emu.ch[1].vset == 1.0
 
-        # The silent case: what Bench.set calls once its checks pass, twice in a row.
+        # SYST:STAT? bit 4 catches a lost output command too.
+        from labframe.scpi import WriteNotConfirmed
+
         inst = bench.instrument("psu")
-        inst.apply("voltage_v", 1.0)  # ends with its read-back query...
-        inst.apply("output", 1.0)  # ...so this write lands < 20 ms later and is lost; the profile has no output read-back
+        inst.apply("voltage_v", 1.0)
+        with pytest.raises(WriteNotConfirmed):
+            inst.apply("output", 1.0)
         assert wait_for(lambda: "OUTP CH1,ON" in [r.line for r in emu.log])  # writes are unacknowledged: give it a moment
         assert "OUTP CH1,ON" in emu.dropped
-        assert emu.ch[1].output == 0  # the output is off...
-        assert inst.current_settings()["output"] == 1.0  # ...but Labframe believes it is on
+        assert emu.ch[1].output == 0
+        assert inst.current_settings()["output"] == 0.0
     finally:
         bench.close()
 

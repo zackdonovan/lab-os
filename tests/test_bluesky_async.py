@@ -556,3 +556,13 @@ def test_async_safe_state_that_stops_short_is_an_error_not_applied(tmp_path):
     with pytest.raises(InstrumentFault) as err:
         bench.set("sl", "position", 0.9)
     assert "stopped short" in str(err.value)
+
+    bench.reconnect("sl")
+    safety = install(RE, bench, poll_s=None)
+    try:
+        with pytest.raises(FailedStatus) as failed:
+            RE(bps.mv(sl, 0.0))
+        assert "stopped short" in str(failed.value.__cause__)
+        assert "sl" in bench.faults and safety.last_run["status"] == "failed"
+    finally:
+        safety.uninstall()
