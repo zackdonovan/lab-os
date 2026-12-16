@@ -448,3 +448,150 @@ def test_device_failure_is_an_instrument_fault(tmp_path):
     with pytest.raises(InstrumentFault):
         bench.set("flaky", "position", 0.2)
     assert "flaky" in bench.faults
+
+
+# --- move bounds and arrival checks -------------------------------------------------------------
+
+
+class StuckAxis(SynAxis):
+    """Accepts a move and never finishes it (a stalled controller with no device-level timeout) until stopped."""
+
+    stuck = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.stops = []
+        self._pending = None
+
+    def set(self, value):
+        if not self.stuck:
+            return super().set(value)
+        from ophyd.status import DeviceStatus
+
+        self._pending = DeviceStatus(self)
+        return self._pending
+
+    def stop(self, *, success=False):
+        self.stops.append(success)
+        st, self._pending = self._pending, None
+        if st is not None and not st.done:
+            st.set_exception(RuntimeError("stopped"))
+
+
+def _stuck_rig(tmp_path, **bench_kwargs):
+    motor = StuckAxis(name="sm")
+    other = SynAxis(name="other")
+    bench = ophyd_bench(
+        {"sm": motor, "other": other},
+        store=tmp_path,
+        envelopes={"sm": {"minimum": -1, "maximum": 1, "default": 0}, "other": {"minimum": -1, "maximum": 1, "default": 0}},
+        **bench_kwargs,
+    )
+    return motor, other, bench
+
+
+def test_a_guarded_move_that_never_finishes_is_stopped_failed_and_faulted(tmp_path):
+    from bluesky.utils import FailedStatus
+
+    motor, other, bench = _stuck_rig(tmp_path, move_timeout=0.3)
+    RE = RunEngine({})
+    safety = install(RE, bench, actor="human:zack", poll_s=None)
+    try:
+        RE(bps.mv(other, 0.5))
+        motor.stuck = True
+        t0 = time.monotonic()
+        with pytest.raises(FailedStatus) as err:
+            RE(bps.mv(motor, 0.5))
+        assert time.monotonic() - t0 < 2.0
+        assert isinstance(err.value.__cause__, TimeoutError) and "within 0.3s" in str(err.value.__cause__)
+        assert motor.stops  # Labframe commanded the device's stop()
+        last = safety.last_run
+        assert last["status"] == "failed" and "timed out" in last["fault"] and "sm" in bench.faults
+        faults = events(bench, last["run_id"], "instrument.fault")
+        assert len(faults) == 1 and faults[0]["data"]["instrument"] == "sm"
+        safe = events(bench, last["run_id"], "action.safe_state")[0]["data"]["applied"]
+        assert safe == [{"instrument": "other", "setting": "position", "value": 0}] and other.position == 0.0
+    finally:
+        safety.uninstall()
+
+
+def test_move_bound_precedence_guard_then_instrument_then_install(tmp_path):
+    from bluesky.utils import FailedStatus
+
+    motor, other, bench = _stuck_rig(tmp_path)  # no bound on the instruments
+    RE = RunEngine({})
+    safety = install(RE, bench, actor="human:zack", poll_s=None, move_timeout=0.25)
+    try:
+        motor.stuck = True
+        inst = bench.instrument("sm")
+        assert inst.move_timeout is None and inst.move_timeout_for("position", 0.5, current=0.0) == pytest.approx(2 * (0.5 / 1 + 2) + 10)
+        with pytest.raises(FailedStatus) as err:  # the install's bound
+            RE(bps.mv(motor, 0.5))
+        assert "within 0.25s" in str(err.value.__cause__)
+        bench.reconnect("sm", by="human:zack")
+        with pytest.raises(FailedStatus) as err:  # a guard's own bound beats it
+            RE(bps.mv(guard(motor, bench, move_timeout=0.15), 0.5))
+        assert "within 0.15s" in str(err.value.__cause__)
+        bench.reconnect("sm", by="human:zack")
+        inst.move_timeout = 0.2  # the instrument's own bound beats the install's
+        with pytest.raises(FailedStatus) as err:
+            RE(bps.mv(motor, 0.5))
+        assert "within 0.2s" in str(err.value.__cause__)
+    finally:
+        safety.uninstall()
+
+
+def test_a_plain_bench_move_that_never_finishes_is_stopped_and_faulted(tmp_path):
+    motor, other, bench = _stuck_rig(tmp_path, timeout=0.3)
+    motor.stuck = True
+    with pytest.raises(InstrumentFault) as err:
+        bench.set("sm", "position", 0.5)
+    assert "within 0.3s" in str(err.value) and motor.stops and "sm" in bench.faults
+
+
+class ShortAxis(SynAxis):
+    """Its moves report done, but the axis ends ``short_by`` short of the target (stopped by something else)."""
+
+    short_by = 0.0
+
+    def set(self, value):
+        return super().set(value - self.short_by if value > self.position else value + self.short_by)
+
+
+def test_a_move_that_reports_done_short_of_its_target_is_not_applied(tmp_path):
+    motor = ShortAxis(name="sh")
+    other = SynAxis(name="other")
+    bench = ophyd_bench(
+        {"sh": motor, "other": other},
+        store=tmp_path,
+        envelopes={"sh": {"minimum": -1, "maximum": 1, "default": 0}, "other": {"minimum": -1, "maximum": 1, "default": 0}},
+    )
+    bench.set("sh", "position", 0.8)
+    bench.set("other", "position", 0.5)
+    motor.short_by = 0.3
+    out = bench.emergency_stop(actor="human:pi", reason="test")
+    sh = next(a for a in out["applied"] if a["instrument"] == "sh")
+    assert motor.position == pytest.approx(0.3) and "stopped short" in sh["error"]  # not recorded as applied
+    assert next(a for a in out["applied"] if a["instrument"] == "other") == {"instrument": "other", "setting": "position", "value": 0}
+    bench.reset(by="human:pi")
+    with pytest.raises(InstrumentFault) as err:  # on a plain bench.set it is a fault
+        bench.set("sh", "position", 0.9)
+    assert "stopped short" in str(err.value) and "sh" in bench.faults
+
+
+def test_arrival_tolerance_is_configurable(tmp_path):
+    motor = ShortAxis(name="sh")
+    bench = ophyd_bench({"sh": motor}, store=tmp_path, envelopes={"sh": {"minimum": -1, "maximum": 1, "default": 0, "tolerance": 0.05}})
+    inst = bench.instrument("sh")
+    assert inst.tolerance_for("position", 0.5) == pytest.approx(0.05)
+    motor.short_by = 0.04
+    bench.set("sh", "position", 0.5)  # within tolerance: applied
+    motor.short_by = 0.1
+    with pytest.raises(InstrumentFault):
+        bench.set("sh", "position", 0.9)
+    with pytest.raises(ValueError, match="tolerance"):
+        OphydInstrument("x", SynAxis(name="x"), settings={"position": {"tolerance": -1}})
+    noverify = OphydInstrument("nv", ShortAxis(name="nv"), verify=False)
+    noverify.device.short_by = 0.5
+    noverify.apply("position", 0.9)  # verify=False: trusts the status
+    assert noverify.device.position == pytest.approx(0.4)

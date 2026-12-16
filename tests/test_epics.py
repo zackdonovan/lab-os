@@ -119,9 +119,35 @@ class Beamline:
     def close(self):
         self.safety.uninstall()
         self.bench.close()
+        # A test may end right after a .STOP: let the DMOV transition reach ophyd and its callback (which reads PVs)
+        # finish before the channels are destroyed. Destroying a channel under a running libca call can segfault.
+        with_motor = self.m1.connected
+        if with_motor:
+            wait_for(lambda: self.iocs.get("LF:m1.DMOV") == 1, timeout=3)
+            wait_for(lambda: self.m1.motor_done_move.get() == 1, timeout=3)
+        drain_ophyd_callbacks()
         for d in (self.m1, self.det, self.tc):
             d.destroy()
         self.iocs.stop()
+
+
+def drain_ophyd_callbacks(timeout=5.0):
+    """Wait until ophyd's CA callback threads have run everything queued so far (a sentinel per thread)."""
+    try:
+        from ophyd import get_cl
+
+        threads = list(getattr(get_cl().get_dispatcher(), "_threads", {}).values())
+    except Exception:
+        return
+    done = []
+    for th in threads:
+        q = getattr(th, "queue", None)
+        if q is not None and th.is_alive():
+            ev = threading.Event()
+            q.put((ev.set, (), {}))
+            done.append(ev)
+    for ev in done:
+        ev.wait(timeout)
 
 
 @pytest.fixture
@@ -335,7 +361,9 @@ def _estop_during_move(bl, seq_num, reason="beam dump"):
 
 
 def test_emergency_stop_mid_move_aborts_and_commands_the_safe_default_over_ca(ca_client, tmp_path):
-    bl = Beamline(tmp_path, velocity=1.0)  # 0.5 s per 0.5 step: the stop lands mid-move
+    # 0.5 s per 0.5 step: the stop lands mid-move. The motor keeps a move timeout (its statuses then run their callbacks,
+    # ophyd's stop-on-failure included, on a thread of their own: the race below), with room for a loaded machine.
+    bl = Beamline(tmp_path, velocity=1.0, motor_timeout=5.0)
     try:
         bl.bench.set("tc", "setpoint", 40.0, actor="human:operator")
         bl.log.clear()
@@ -347,18 +375,21 @@ def test_emergency_stop_mid_move_aborts_and_commands_the_safe_default_over_ca(ca
         assert wait_for(lambda: bl.iocs.get("LF:m1.DMOV") == 1 and not bl.iocs.motor("m1").moving, timeout=10)
         assert 1.0 < fired[-1] < 1.5  # pressed mid-move from 1.0 to 1.5
         assert bl.val_writes() == [0.5, 1.0, 1.5, 0.0]  # the scan's moves, then the safe default, over CA
-        assert bl.iocs.axes["m1"].position < 1.5  # the scan's last point was never reached
-        # Race (ophyd, not the IOC): commanding the safe default supersedes the scan's in-flight move; ophyd fails
-        # that MoveStatus and its _handle_failure() calls m1.stop() on a callback thread, which can write .STOP
-        # just after the safe setpoint and halt the axis short of it. See test_safe_state_stopped_short_*.
+        # Commanding the safe default supersedes the scan's in-flight move, and ophyd fails that MoveStatus. Its
+        # _handle_failure() would call m1.stop() from the status's callback thread (it has a timeout), which could
+        # write .STOP just after the safe setpoint and halt the axis short of it. Labframe defuses that stop, and the
+        # RunEngine's cleanup stop() is held back during the safe state, so the axis arrives and nothing stops it.
         writes = [(w.pv, w.value) for w in bl.log if w.pv.startswith("LF:m1")]
-        if bl.iocs.axes["m1"].position != 0.0:
-            assert writes.index(("LF:m1.STOP", 1)) > writes.index(("LF:m1.VAL", 0.0)), writes
+        assert ("LF:m1.STOP", 1) not in writes[writes.index(("LF:m1.VAL", 0.0)) :], writes
+        assert bl.iocs.axes["m1"].position == pytest.approx(0.0, abs=1e-9)
         assert bl.log.values("LF:tc:SP")[-1] == 25.0 and bl.iocs.get("LF:tc:SP") == 25.0
         last = bl.safety.last_run
         assert last["status"] in ("aborted", "failed")
         types = [e["type"] for e in events(bl.bench, last["run_id"])]
         assert "bench.emergency_stop" in types and "action.safe_state" in types
+        safe = events(bl.bench, last["run_id"], "action.safe_state")[0]["data"]["applied"]
+        assert {"instrument": "m1", "setting": "position", "value": 0.0} in safe  # applied, and its readback verified
+        assert not [a for a in safe if "error" in a], safe
         assert "instrument.fault" not in types  # a move cut short by the stop is not a fault
         assert bl.bench.store.verify(last["run_id"])["ok"]
         with pytest.raises(SafetyError) as err:  # nothing moves until a person resets
@@ -370,13 +401,13 @@ def test_emergency_stop_mid_move_aborts_and_commands_the_safe_default_over_ca(ca
 
 def test_emergency_stop_with_no_safe_default_writes_stop_to_the_motor_record(ca_client, tmp_path):
     env = {k: v for k, v in ENVELOPE.items() if k != "default"}
-    bl = Beamline(tmp_path, envelope=env, velocity=1.0)
+    bl = Beamline(tmp_path, envelope=env, velocity=1.0, motor_timeout=5.0)  # room for a loaded machine
     try:
         _estop_during_move(bl, 2)
         with pytest.raises((RunEngineInterrupted, SafetyError)):
             bl.RE(bp.scan([bl.det], bl.m1, 0.5, 1.5, 3))
         assert wait_for(lambda: bl.iocs.get("LF:m1.DMOV") == 1, timeout=5)
-        assert 1 in bl.log.values("LF:m1.STOP")  # RE.abort -> stop() -> .STOP=1 over CA
+        assert wait_for(lambda: 1 in bl.log.values("LF:m1.STOP"))  # RE.abort -> stop() -> .STOP=1 over CA
         pos = bl.iocs.axes["m1"].position
         assert 1.0 < pos < 1.5  # stopped where it was, short of the target
         assert bl.iocs.get("LF:m1.VAL") == pytest.approx(pos)  # the record synced VAL to RBV
@@ -384,14 +415,10 @@ def test_emergency_stop_with_no_safe_default_writes_stop_to_the_motor_record(ca_
         bl.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="labframe gap: OphydInstrument.apply trusts the move status; EpicsMotor's status succeeds on DMOV=1 even when the "
-    "axis was stopped short (here by a STOP from another client, on a beamline also by ophyd's own failure handler of a "
-    "superseded move), so the safe state is ledgered as applied while the axis is not at its default",
-)
 def test_safe_state_stopped_short_is_not_recorded_as_applied(ca_client, tmp_path):
-    bl = Beamline(tmp_path, velocity=1.0)
+    # EpicsMotor's status succeeds on DMOV=1 wherever the axis stopped (here a STOP from another CA client), so
+    # OphydInstrument.apply compares the final readback with the target before the safe state counts as applied.
+    bl = Beamline(tmp_path, velocity=1.0, motor_timeout=5.0)
     try:
         bl.bench.set("m1", "position", 1.0, actor="human:operator")
 
@@ -408,6 +435,19 @@ def test_safe_state_stopped_short_is_not_recorded_as_applied(ca_client, tmp_path
         assert 0.2 < pos < 1.0  # stopped short of the 0.0 default
         entry = next(a for a in out["applied"] if a["instrument"] == "m1")
         assert "error" in entry, f"safe state recorded m1 at {entry['value']} as applied; the axis is at {pos}"
+        assert "stopped short" in entry["error"] and f"{pos!r}" in entry["error"]
+        tc = next(a for a in out["applied"] if a["instrument"] == "tc")
+        assert "error" not in tc  # the others still reached safety
+
+        # The same check on a plain bench.set: a move that reports done short of its target is an instrument fault.
+        bl.bench.reset(by="human:pi")
+        t = threading.Thread(target=operator_presses_stop, daemon=True)
+        t.start()
+        with pytest.raises(InstrumentFault) as err:
+            bl.bench.set("m1", "position", -1.0, actor="human:operator")  # 1.7 s of travel; stopped 0.3 s in
+        t.join(5)
+        assert "stopped short" in str(err.value) and "m1" in bl.bench.faults
+        assert bl.iocs.axes["m1"].position > -0.9
     finally:
         bl.close()
 
@@ -424,7 +464,7 @@ def test_stuck_motor_times_out_as_a_failure(beamline):
         RE(bp.scan([beamline.det], beamline.m1, 0.5, 1, 2))
     assert time.monotonic() - t0 < MOVE_TIMEOUT + 3
     assert beamline.safety.last_run["status"] == "failed"
-    assert 1 in beamline.log.values("LF:m1.STOP")  # ophyd stops the axis when its move status times out
+    assert wait_for(lambda: 1 in beamline.log.values("LF:m1.STOP"))  # ophyd stops the axis when its move status times out
     assert wait_for(lambda: "m1" in bench.faults) and wait_for(lambda: iocs.get("LF:tc:SP") == 25.0)
 
 
@@ -439,23 +479,67 @@ def test_stuck_motor_on_a_plain_bench_is_an_instrument_fault(beamline):
     assert iocs.get("LF:tc:SP") == 25.0 and "m1" in bench.faults
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="labframe gap: under a RunEngine, GuardedDevice hands the device's status back unbounded; OphydInstrument.timeout "
-    "only applies to bench.set, so a stuck axis with no device-level timeout hangs the plan",
-)
 def test_stuck_motor_without_a_device_timeout_is_bounded_by_labframe(ca_client, tmp_path):
+    # No EpicsMotor timeout: the status the RunEngine waits on is Labframe's, bounded by the instrument's timeout.
     bl = Beamline(tmp_path, motor_timeout=None, bench_timeout=1.5)
     watchdog = threading.Timer(4.0, lambda: bl.RE.abort(reason="test watchdog"))
     try:
+        bl.bench.set("tc", "setpoint", 40.0, actor="human:operator")
+        bl.log.clear()
         bl.iocs.set_stuck("m1")
         watchdog.start()
         t0 = time.monotonic()
-        with pytest.raises(FailedStatus):
+        with pytest.raises(FailedStatus) as err:
             bl.RE(bp.scan([bl.det], bl.m1, 0.5, 1, 2))
         assert time.monotonic() - t0 < 3.5
+        assert isinstance(err.value.__cause__, TimeoutError) and "within 1.5s" in str(err.value.__cause__)
+        assert wait_for(lambda: 1 in bl.log.values("LF:m1.STOP"))  # Labframe commanded stop(): .STOP over CA (put, no wait)
+        assert wait_for(lambda: bl.iocs.get("LF:m1.DMOV") == 1)  # the record stopped the (stalled) move
+        last = bl.safety.last_run
+        assert last["status"] == "failed" and "timed out" in last["fault"]
+        faults = events(bl.bench, last["run_id"], "instrument.fault")
+        assert len(faults) == 1 and faults[0]["data"]["instrument"] == "m1" and "within 1.5s" in faults[0]["data"]["error"]
+        assert "m1" in bl.bench.faults and bl.iocs.get("LF:tc:SP") == 25.0  # the rest went to its safe state
+        with pytest.raises(SafetyError) as refused:  # refused until a person reconnects it
+            bl.RE(bp.scan([bl.det], bl.m1, 0, 1, 2))
+        assert refused.value.rule == "instrument_fault"
     finally:
         watchdog.cancel()
+        bl.close()
+
+
+def test_move_bound_is_derived_from_velocity_and_settable_per_install(ca_client, tmp_path):
+    bl = Beamline(tmp_path, motor_timeout=None, bench_timeout=None)  # no timeouts configured anywhere
+    try:
+        inst = bl.bench.instrument("m1")
+        assert inst.move_timeout is None
+        # 2 * (distance / VELO + 2 * ACCL) + 10 s, from the motor record's own fields (VELO 4, ACCL 0.2)
+        assert inst.move_timeout_for("position", 2.0, current=0.0) == pytest.approx(2 * (2.0 / 4.0 + 0.4) + 10)
+        assert bl.bench.instrument("tc").move_timeout_for("setpoint", 30.0) == 60.0  # no velocity: the default
+        assert inst.tolerance_for("position", 1.0) == pytest.approx(max(10**-3, 1e-3 * 4.0), rel=1e-6)  # PREC 3, range 4
+
+        bl.safety.uninstall()
+        bl.safety = install(bl.RE, bl.bench, actor="human:operator", poll_s=0.05, move_timeout=1.0)
+        bl.iocs.set_stuck("m1")
+        t0 = time.monotonic()
+        with pytest.raises(FailedStatus) as err:
+            bl.RE(bp.scan([bl.det], bl.m1, 0.5, 1, 2))
+        assert time.monotonic() - t0 < 3.0 and "within 1s" in str(err.value.__cause__)
+        assert wait_for(lambda: 1 in bl.log.values("LF:m1.STOP")) and wait_for(lambda: "m1" in bl.bench.faults)
+    finally:
+        bl.close()
+
+
+def test_stuck_motor_without_a_device_timeout_on_a_plain_bench_is_stopped_and_faulted(ca_client, tmp_path):
+    bl = Beamline(tmp_path, motor_timeout=None, bench_timeout=1.0)
+    try:
+        bl.iocs.set_stuck("m1")
+        t0 = time.monotonic()
+        with pytest.raises(InstrumentFault) as err:
+            bl.bench.set("m1", "position", 1.0, actor="human:operator")
+        assert time.monotonic() - t0 < 3.0 and "within 1s" in str(err.value)
+        assert wait_for(lambda: 1 in bl.log.values("LF:m1.STOP")) and "m1" in bl.bench.faults
+    finally:
         bl.close()
 
 

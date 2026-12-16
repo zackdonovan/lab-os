@@ -384,7 +384,9 @@ def test_async_move_failing_after_it_started_is_an_instrument_fault(tmp_path):
         assert len(faults) == 1 and faults[0]["data"]["instrument"] == "stage"
         safe = events(bench, last["run_id"], "action.safe_state")
         assert safe and safe[0]["data"]["applied"] == [{"instrument": "other", "setting": "position", "value": 0}]
-        assert position(RE, other) == pytest.approx(0.0)
+        # The safe move may have been started while the RunEngine's loop was finishing (bluesky.move_unconfirmed),
+        # and then completes just after RE() returns.
+        assert wait_for(lambda: position(RE, other) == pytest.approx(0.0))
         assert bench.store.get(last["run_id"]).alerts >= 1 and last["status"] == "failed"
         with pytest.raises(SafetyError) as err:  # refused until a person reconnects it
             RE(bp.scan([det], stage, 0.2, 0.4, 3))
@@ -464,3 +466,93 @@ def test_async_device_needs_the_runengine_loop(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="create the RunEngine first"):
         OphydInstrument("am1", motor)
     assert OphydInstrument("am1", motor, loop=RE.loop).loop is RE.loop
+
+
+# --- move bounds and arrival checks ---------------------------------------------------------
+
+
+def test_async_guarded_move_that_takes_too_long_is_stopped_failed_and_faulted(tmp_path):
+    RE = RunEngine({})
+    with init_devices():
+        motor = SimMotor(name="slow", instant=False)
+        volts = soft_signal_rw(float, 1.0, units="V")
+    volts.set_name("volts")
+    in_loop(RE, lambda: motor.velocity.set(0.05))  # 10 s for the 0.5 move below
+    bench = ophyd_bench(
+        {"slow": motor, "volts": volts},
+        store=tmp_path,
+        envelopes={"slow": {"minimum": -1, "maximum": 1, "default": 0}, "volts": {"minimum": 0, "maximum": 5, "default": 0}},
+    )
+    safety = install(RE, bench, actor="human:zack", poll_s=None, move_timeout=0.5)
+    try:
+        assert bench.instrument("slow").move_timeout_for("position", 0.5, current=0.0) == pytest.approx(2 * (0.5 / 0.05 + 2 * 0.5) + 10)
+        t0 = time.monotonic()
+        with pytest.raises(FailedStatus) as err:
+            RE(bps.mv(motor, 0.5))
+        assert time.monotonic() - t0 < 3.0
+        assert isinstance(err.value.__cause__, TimeoutError) and "within 0.5s" in str(err.value.__cause__)
+        assert wait_for(lambda: "slow" in bench.faults)
+        last = safety.last_run
+        assert last["status"] == "failed" and "timed out" in last["fault"]
+        assert wait_for(lambda: in_loop(RE, lambda: volts.get_value()) == 0.0)  # the rest went to its safe state
+        stopped_at = position(RE, motor)
+        time.sleep(0.3)
+        assert 0.0 < stopped_at < 0.2 and position(RE, motor) == pytest.approx(stopped_at)  # stop() halted it
+    finally:
+        safety.uninstall()
+
+
+def test_async_bench_move_that_takes_too_long_is_stopped_and_faulted(tmp_path):
+    from labframe.bench import InstrumentFault
+
+    RE = RunEngine({})
+    with init_devices():
+        motor = SimMotor(name="slow", instant=False)
+    in_loop(RE, lambda: motor.velocity.set(0.05))
+    bench = ophyd_bench({"slow": motor}, store=tmp_path, envelopes={"slow": {"minimum": -1, "maximum": 1, "default": 0}}, move_timeout=0.4)
+    with pytest.raises(InstrumentFault) as err:
+        bench.set("slow", "position", 0.5)
+    assert "within 0.4s" in str(err.value) and "slow" in bench.faults
+    time.sleep(0.2)
+    stopped_at = position(RE, motor)
+    time.sleep(0.3)
+    assert stopped_at < 0.2 and position(RE, motor) == pytest.approx(stopped_at)
+
+
+def test_async_safe_state_that_stops_short_is_an_error_not_applied(tmp_path):
+    from ophyd_async.core import AsyncStatus, StandardReadable
+    from ophyd_async.core import StandardReadableFormat as Format
+
+    from labframe.bench import InstrumentFault
+
+    class Sloppy(StandardReadable):
+        """A positioner whose moves report done ``short_by`` short of the target."""
+
+        def __init__(self, name=""):
+            with self.add_children_as_readables(Format.HINTED_SIGNAL):
+                self.readback = soft_signal_rw(float, 0.0, units="mm")
+            self.short_by = 0.0
+            super().__init__(name=name)
+
+        @AsyncStatus.wrap
+        async def set(self, value: float):
+            current = await self.readback.get_value()
+            await self.readback.set(value - self.short_by if value > current else value + self.short_by)
+
+        async def locate(self):
+            rb = await self.readback.get_value()
+            return {"setpoint": rb, "readback": rb}
+
+    RE = RunEngine({})
+    with init_devices():
+        sl = Sloppy(name="sl")
+    bench = ophyd_bench({"sl": sl}, store=tmp_path, envelopes={"sl": {"minimum": -1, "maximum": 1, "default": 0}})
+    assert bench.instrument("sl").kind == "positioner"
+    bench.set("sl", "position", 0.8)
+    sl.short_by = 0.3
+    out = bench.emergency_stop(actor="human:pi", reason="test")
+    assert "stopped short" in out["applied"][0]["error"] and position(RE, sl) == pytest.approx(0.3)
+    bench.reset(by="human:pi")
+    with pytest.raises(InstrumentFault) as err:
+        bench.set("sl", "position", 0.9)
+    assert "stopped short" in str(err.value)

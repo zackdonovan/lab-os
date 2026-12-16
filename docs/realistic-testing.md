@@ -19,7 +19,7 @@ pip install -e ".[dev,epics]"            # epics = caproto + pyepics (see pyproj
 pytest tests/test_epics.py tests/test_emulated_instruments.py -q
 ```
 
-`test_epics.py` takes about 40 s (most of it is waiting out deliberate move timeouts in the
+`test_epics.py` takes about 50 s (most of it is waiting out deliberate move timeouts in the
 fault tests). `test_emulated_instruments.py` takes about 20 s (10 s of that is one
 `labframe connect` against a Keithley with its output off, which waits out the profile's
 query timeouts, as it would on the real instrument). It's skipped if caproto, bluesky, or
@@ -74,7 +74,9 @@ Not modelled: acceleration (`.ACCL` is stored only), backlash, retries and deadb
 (`.RDBD`/`.RTRY`), encoders, dial/user offsets (`.OFF`/`.DIR`/`.SET` are stored, user equals
 dial), homing (`.HOMF`/`.HOMR` are logged only), `.MSTA`, and the bare record name (`LF:m1`
 with no field). Velocity is ideal: there's no ramp, and the move position advances every
-20 ms.
+20 ms. Because a simulated axis lands exactly on its target, the tests use Labframe's
+default arrival tolerance (`10**-PREC` or 1/1000 of the range). A real record settles
+within `.RDBD`, so configure `tolerance` to match it.
 
 **Fault injection** (on the handle):
 
@@ -124,8 +126,15 @@ the EPICS tests skip instead of risking the real network.
   recorded, and the temperature controller is driven to its safe default over CA. The
   motor IOC reboots and a person reconnects.
 - An e-stop mid-move: the plan stops, the safe default is commanded over CA (or `.STOP`,
-  when there's no default), and the bench refuses moves until reset.
+  when there's no default), and the bench refuses moves until reset. The axis arrives at the
+  default: no `.STOP` follows the safe setpoint (ophyd's stop-on-failure for the
+  superseded scan move is disabled), and the safe-state record has the readback confirmed.
+- A safe move stopped short by another CA client's `.STOP` is recorded as an error in the
+  safe state, not as applied, and the same on a plain `bench.set` is an instrument fault.
 - A stuck motor fails at the device's move timeout, under a RunEngine and on a plain Bench.
+  With no device timeout, Labframe's own bound fails it: `.STOP` is written, the plan fails
+  with `TimeoutError`, the motor is faulted, and the rest goes safe. The bound can come
+  from the instrument, `install(..., move_timeout=)`, or the motor's `.VELO`/`.ACCL`.
 - A limit switch hit fails the move.
 - A hung IOC is an instrument fault, not a hang.
 
@@ -229,16 +238,6 @@ reference):
 The strict `xfail` tests are gaps Labframe still has. Once a gap is fixed, its test will
 XPASS and fail CI, so flip it to a normal test.
 
-- **A stuck motor with no device-level timeout hangs a plan** (`test_stuck_motor_without_a_device_timeout_is_bounded_by_labframe`).
-  `OphydInstrument.timeout` only bounds `bench.set`. Under a RunEngine, the device's status
-  goes back to the RE unbounded. Give every `EpicsMotor` a `timeout=` until Labframe
-  bounds it.
-- **A safe state that stopped short is recorded as applied** (`test_safe_state_stopped_short_is_not_recorded_as_applied`).
-  `EpicsMotor`'s move status succeeds on `.DMOV` = 1 wherever the axis stopped, and
-  `OphydInstrument.apply` doesn't compare the final position with the target. On an e-stop
-  mid-move, ophyd's own `DeviceStatus._handle_failure` for the superseded scan move calls
-  `stop()` on a callback thread, and that can land just after the safe setpoint. The
-  ledger then says the default was applied while the axis sits short of it.
 - **A query the instrument refuses looks like a dead link** (`test_keithley_read_with_output_off_should_be_a_clean_refusal`).
   The 2400 answers `:READ?` with its output off by queuing +803 and sending nothing back.
   `ScpiInstrument` doesn't read `SYST:ERR?` after a timeout, so the bench faults a healthy

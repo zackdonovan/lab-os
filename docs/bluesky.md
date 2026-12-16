@@ -69,8 +69,32 @@ Details:
   ```
 
   `device: "mymodule:m1"` uses an existing object instead. On a plain Bench, `apply`
-  waits for the move (`set(value).wait(timeout)`); an exception or timeout becomes an
-  instrument fault, which drives the rest of the bench to its safe state.
+  waits for the move (`set(value).wait(bound)`); an exception or timeout becomes an
+  instrument fault, which drives the rest of the bench to its safe state. A move that
+  times out is also told to `stop()`.
+- **Every move is bounded.** Under a RunEngine too, the status a guarded `set` hands back
+  has a deadline. The bound is, first that applies: `guard(..., move_timeout=)`; the
+  instrument's `move_timeout` (or its `timeout`, which also bounds reads);
+  `install(RE, bench, move_timeout=)`; `2 × (distance / velocity + 2 × acceleration) + 10 s`
+  when the device has `velocity`/`acceleration` signals (EPICS motors do: `.VELO`,
+  `.ACCL`); else `default_move_timeout` (60 s). `ophyd_bench(..., timeout=, move_timeout=,
+  default_move_timeout=)` passes them to every device. When a move is still running at its
+  bound, Labframe commands the device's `stop()`, fails the status with `TimeoutError` (the
+  plan ends with `FailedStatus`), and records an instrument fault, as for any move that
+  fails after it starts. A stalled axis with no device-level timeout no longer hangs a plan.
+- **Arrival is checked, not assumed.** A motor's move status says "done" wherever the
+  axis stopped (EPICS `.DMOV` = 1 after a `.STOP`, a stall, a retry limit). After a move
+  it waits for (`bench.set`, the safe state after an emergency stop or a fault), `apply`
+  compares the readback with the target. Off by more than the tolerance, `bench.set`
+  faults the instrument, and the safe state's `action.safe_state` entry for it carries an
+  `error` ("stopped short ...") instead of counting as applied; an entry without `error`
+  means the readback was confirmed. Positioners are checked by default, signals when you
+  give a tolerance; `verify=False` turns it off. The tolerance is the setting's
+  `tolerance` (also accepted in `ophyd_bench` envelopes), else the instrument's
+  `tolerance`, else the device's retry deadband if it exposes one (ophyd-async's EPICS
+  `Motor.deadband`), else the largest of its resolution, `10**-precision`, and 1/1000 of the
+  envelope's range. Classic `EpicsMotor` has no `.RDBD` component, so set `tolerance` to
+  the record's `.RDBD` on a real beamline.
 - **Raw or guarded devices.** Plans can use your devices as they are: a `set` aimed at a
   device the bench wraps is rerouted through it. `guard(m1, bench)` gives an explicit
   ophyd-compatible proxy (`set`, `move`, and `put` checked; reads pass through) for use
@@ -207,13 +231,28 @@ starts the move, and hands the device's status back for the RunEngine to wait on
 pause, abort, or emergency stop can land mid-move.
 
 **Moves that fail after they start.** A status that fails after the move started (a
-tripped amplifier, a limit switch, a timeout) is recorded as an instrument fault. Labframe
+tripped amplifier, a limit switch, the device's own timeout, or Labframe's move bound) is
+recorded as an instrument fault. Labframe
 writes `instrument.fault` to the run and raises a critical alert, the bench drives the
 other instruments to their defaults, and it refuses that instrument until a person
 reconnects it (`bench.reconnect`). The run's record gets a note with the fault
 (`safety.last_run["fault"]`). The plan itself still fails through the RunEngine
 (`FailedStatus`). A status that fails because something stopped or superseded the move
 (the RunEngine's cleanup, a newer `set`, an abort, or an emergency stop) is not a fault.
+
+**The safe move after an emergency stop isn't cut short.** Commanding a safe default
+supersedes the plan's in-flight move, and ophyd fails that move's status. ophyd's
+`DeviceStatus._handle_failure` then calls the device's own `stop()`, not the guard's.
+When the status has a timeout (as `EpicsMotor(timeout=...)` statuses do), it makes that
+call from the status's callback thread, so the `.STOP` can reach the IOC just after the
+safe setpoint and halt the axis short of it. To prevent that, three things happen:
+
+- Before any new `set`, Labframe tells a still-running move status of that device
+  (Labframe's own, or one ophyd is still tracking for a raw move) not to stop the device
+  when it fails.
+- The RunEngine's cleanup `stop()` is held back during the safe state.
+- The safe move's readback is checked against the default (see "Arrival is checked"
+  above).
 
 **Refusals outside a run.** A refusal made when no Labframe run is active, such as
 `guard(m1, bench).set(9)` in a script, is written to the bench's own ledger
@@ -250,6 +289,18 @@ Python session that holds the raw devices.
   refused by the bench.
 - **Interlocks and rate limits** depend on live readings and timing, so they are checked at
   each step as it runs, not in the dry run.
+- **Arrival checks cover the moves Labframe waits for** (`bench.set`, safe states). A plan's
+  own moves are judged by the device's status, which the RunEngine waits on. A plan step
+  that stops short (an operator's `.STOP`) isn't flagged by Labframe, as in plain Bluesky.
+  The default tolerance comes from what the device exposes. Set `tolerance` per setting
+  when the readback legitimately settles further away (a motor record's `.RDBD`, a
+  temperature controller's band).
+- **Move bounds are wall-clock and per move.** The bound derived from velocity assumes the
+  move starts from the position Labframe last read. With no velocity signal, the bound is
+  the 60 s default, so set `move_timeout` for slow devices. On a timeout, an ophyd-async
+  device's `stop()` is started in the RunEngine's loop but not awaited. Disabling a
+  superseded move's stop-on-failure uses ophyd's `DeviceStatus._call_stop_on_failure`
+  attribute (ophyd 1.11).
 - **Twins.** A bench built from config can name a `twin:` for an `OphydInstrument` (e.g.
   `ophyd.sim:SynAxis`), but the twin starts from the twin device's state rather than a copy
   of the real one. The plan dry run is the rehearsal for Bluesky plans.

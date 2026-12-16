@@ -178,6 +178,15 @@ class _LoopBusy(RuntimeError):
     """The loop can't serve this call now: we are on its own thread, or it is blocked in Labframe."""
 
 
+class _ShortOfTarget(Exception):
+    """A move reported done, but its readback isn't within tolerance of the target."""
+
+    def __init__(self, readback: float | None, tolerance: float):
+        super().__init__(readback, tolerance)
+        self.readback = readback
+        self.tolerance = tolerance
+
+
 class _LoopBridge:
     """Runs coroutines in one event loop (the RunEngine's) from other threads, without deadlocking it.
 
@@ -398,10 +407,159 @@ def _clip(setting: Setting, rng: tuple[float | None, float | None] | None) -> Se
     return replace(setting, minimum=lo, maximum=hi)
 
 
+DEFAULT_MOVE_TIMEOUT = 60.0  # bound on a move when nothing better is configured or known (seconds)
+_IO_TIMEOUT = 30.0  # reads, connects, describes, limit refreshes (when no `timeout` is given)
+_MOVE_MARGIN_S = 10.0  # added to a bound derived from distance / velocity
+_SETTLE_S = 0.5  # how long a readback may lag a finished move before the move counts as short of its target
+_DEADBAND_ATTRS = ("retry_deadband", "deadband", "rdbd")  # the motor record's .RDBD under the names devices give it
+_RESOLUTION_ATTRS = ("motor_resolution", "resolution", "mres")  # .MRES
+
+
 @dataclass
 class _Capture:
+    """Context a GuardedDevice hands to OphydInstrument.apply (thread-local, for one bench.set)."""
+
     kwargs: dict[str, Any]
+    capture: bool = True  # hand the device's status back (the RunEngine waits for it) instead of waiting here
+    timeout: float | None = None  # the guard's move_timeout: beats everything else
+    fallback: float | None = None  # install(..., move_timeout=...): beats a derived bound, not the instrument's own
     status: Any = None
+
+
+def _number_of(sig: Any) -> float | None:
+    """A classic ophyd signal's value as a finite float (None if absent, unreadable, or not a number)."""
+    if sig is None or not callable(getattr(sig, "get", None)):
+        return None
+    try:
+        return _limit_value(sig)
+    except Exception:
+        return None
+
+
+async def _async_number_of(sig: Any, timeout: float) -> float | None:
+    if sig is None or not callable(getattr(sig, "get_value", None)):
+        return None
+    try:
+        return _limit_value(await asyncio.wait_for(sig.get_value(), timeout))
+    except Exception:
+        return None
+
+
+def _precision_of(x: Any) -> int | None:
+    if isinstance(x, numbers.Integral) and not isinstance(x, bool) and 0 <= int(x) <= 12:
+        return int(x)
+    return None
+
+
+def _call_stop(stop: Callable[..., Any]) -> Any:
+    try:
+        return stop(success=False)
+    except TypeError:
+        return stop()
+
+
+class _BoundedStatus:
+    """A device's status with a deadline.
+
+    It finishes as the device's status does. If that hasn't happened ``timeout`` seconds
+    after the move started, ``on_timeout`` runs (it commands the device's ``stop()``) and
+    this status fails with :class:`TimeoutError`, so the RunEngine fails the plan instead
+    of waiting forever. Anything else (``watch``, ``target``, ...) is the device's status.
+    """
+
+    def __init__(self, inner: Any, timeout: float, on_timeout: Callable[[], None], message: str):
+        self._inner = inner
+        self._timeout = float(timeout)
+        self._on_timeout = on_timeout
+        self._message = message
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._exc: BaseException | None = None
+        self._expired = False
+        self._callbacks: list[Callable[[Any], None]] = []
+        self._timer = threading.Timer(self._timeout, self._expire)
+        self._timer.name = "labframe-move-deadline"
+        self._timer.daemon = True
+        self._timer.start()
+        inner.add_callback(self._inner_done)
+
+    @property
+    def inner(self) -> Any:
+        """The device's own status."""
+        return self._inner
+
+    @property
+    def timeout(self) -> float:
+        return self._timeout
+
+    @property
+    def done(self) -> bool:
+        return self._event.is_set()
+
+    @property
+    def success(self) -> bool:
+        return self._event.is_set() and self._exc is None
+
+    def exception(self, timeout: float | None = None) -> BaseException | None:
+        if not self._event.wait(timeout):
+            raise TimeoutError(f"{self!r} is not done after {timeout}s")
+        return self._exc
+
+    def wait(self, timeout: float | None = None) -> None:
+        if not self._event.wait(timeout):
+            raise TimeoutError(f"{self!r} is not done after {timeout}s")
+        if self._exc is not None:
+            raise self._exc
+
+    def add_callback(self, callback: Callable[[Any], None]) -> None:
+        with self._lock:
+            if not self._event.is_set():
+                self._callbacks.append(callback)
+                return
+        callback(self)
+
+    def _finish(self, exc: BaseException | None, *, from_inner: bool) -> None:
+        with self._lock:
+            if self._event.is_set() or (from_inner and self._expired):
+                return
+            self._exc = exc
+            self._event.set()
+            callbacks, self._callbacks = self._callbacks, []
+        self._timer.cancel()
+        for cb in callbacks:
+            try:
+                cb(self)
+            except Exception:
+                logger.exception("labframe: a status callback failed")
+
+    def _inner_done(self, st: Any) -> None:
+        try:
+            ok = bool(st.success)
+        except Exception:
+            ok = False
+        exc = None if ok else (_status_exception(st) or RuntimeError(f"{self._message}: the device's status failed"))
+        self._finish(exc, from_inner=True)
+
+    def _expire(self) -> None:
+        with self._lock:
+            if self._event.is_set():
+                return
+            self._expired = True  # from here on the device's own status (failed by the stop) doesn't decide
+        try:
+            self._on_timeout()
+        except Exception:
+            logger.exception("labframe: stopping a move that timed out failed")
+        self._finish(TimeoutError(self._message), from_inner=False)
+
+    def __getattr__(self, name: str) -> Any:
+        inner = self.__dict__.get("_inner")
+        if inner is None or name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(inner, name)
+
+    def __repr__(self) -> str:
+        state = "pending" if not self.done else ("done" if self.success else f"failed: {type(self._exc).__name__}")
+        return f"BoundedStatus({self._inner!r}, timeout={self._timeout:g}s, {state})"
 
 
 class OphydInstrument(Instrument):
@@ -429,13 +587,36 @@ class OphydInstrument(Instrument):
       component's own ``limits`` and ``low_limit_travel``/``high_limit_travel`` (signals, for
       ophyd-async motors; plus an ophyd-async signal's control limits), re-read on every
       check, so it is never looser than the device (including after bench ``envelope:`` overrides).
-    * ``apply`` does ``component.set(value).wait(timeout)`` (ophyd-async: awaits the
+    * ``apply`` does ``component.set(value).wait(bound)`` (ophyd-async: awaits the
       ``AsyncStatus`` in the RunEngine's loop); an exception or timeout raises
-      :class:`OSError`, so the Bench records a fault and goes to its safe state. A refusal
-      by the device itself (``LimitError``/``ValueError``) is re-raised as ``ValueError``.
-      When called through a :class:`GuardedDevice` under a RunEngine the move is not
-      waited for here: the status goes back to the RunEngine, which waits for it without
-      blocking the bench.
+      :class:`OSError`, so the Bench records a fault and goes to its safe state (a move that
+      timed out is also told to ``stop()``). A refusal by the device itself
+      (``LimitError``/``ValueError``) is re-raised as ``ValueError``. When called through a
+      :class:`GuardedDevice` under a RunEngine the move is not waited for here: the status
+      goes back to the RunEngine, which waits for it without blocking the bench. That
+      status has the same bound: if the move isn't done in time, Labframe commands the
+      device's ``stop()``, fails the status with :class:`TimeoutError` (so the plan fails),
+      and records an instrument fault.
+    * **Move bound** (seconds), first that applies: the guard's ``move_timeout``; this
+      instrument's ``move_timeout`` (or ``timeout``, if given); ``install(..., move_timeout=)``
+      for guarded sets; ``2 * (distance / velocity + 2 * acceleration) + 10`` when the
+      component has ``velocity`` (and ``acceleration``/``acceleration_time``) signals, as
+      EPICS motors do; else ``default_move_timeout`` (60 s).
+    * **Arrival check.** After a move ``apply`` waited for, the readback must be within
+      ``tolerance`` of the target, or ``apply`` raises :class:`OSError` (a fault from
+      ``bench.set``; an ``error`` in the safe-state record). A motor's status says "done"
+      wherever the axis stopped, so this is what tells a safe move that stopped short from
+      one that arrived. Positioners are checked by default; signals when a tolerance is
+      configured (``verify=True``/``False`` forces it). Tolerance: the setting's
+      ``tolerance``, else the instrument's, else the device's retry deadband (``.RDBD``)
+      if it exposes one, else the largest of its resolution (``.MRES``), ``10**-precision``,
+      and 1/1000 of the envelope's range. For a real motor record, set ``tolerance`` to
+      its ``.RDBD``.
+    * **Superseded moves don't stop the new one.** Before a new ``set``, a still-running
+      move status of that component is told not to ``stop()`` the device when it fails
+      (ophyd's ``DeviceStatus`` does that from a callback thread, which can land just
+      after the new setpoint and halt the axis short of it, e.g. of an emergency stop's
+      safe default).
     * ``read`` triggers the device first (if ``trigger=True`` and it is triggerable).
 
     ophyd-async devices: ``loop`` is the event loop they were connected in (default: the
@@ -455,13 +636,17 @@ class OphydInstrument(Instrument):
         device_kwargs: dict[str, Any] | None = None,
         channels: list[str] | dict[str, str] | None = None,
         settings: dict[str, dict[str, Any]] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = None,
         trigger: bool = True,
         kind: str | None = None,
         model: str | None = None,
         description: str = "",
         loop: asyncio.AbstractEventLoop | None = None,
         connect: bool = True,
+        move_timeout: float | None = None,
+        default_move_timeout: float = DEFAULT_MOVE_TIMEOUT,
+        tolerance: float | None = None,
+        verify: bool | None = None,
     ):
         super().__init__(name)
         if (device is None) == (device_class is None):
@@ -479,7 +664,14 @@ class OphydInstrument(Instrument):
                 raise ConnectionError(f"{name}: could not construct {cls!r}: {exc}") from exc
             self._owns = True
         self.device = device
-        self.timeout = float(timeout)
+        self.timeout = float(timeout) if timeout is not None else _IO_TIMEOUT  # reads, connects, refreshes
+        # An explicit `timeout` bounds moves too (as it always has); `move_timeout` bounds moves only.
+        self.move_timeout: float | None = float(move_timeout) if move_timeout is not None else (float(timeout) if timeout is not None else None)
+        self.default_move_timeout = float(default_move_timeout)
+        self.tolerance = float(tolerance) if tolerance is not None else None
+        self.verify = verify
+        self._inflight: dict[str, Any] = {}  # setting -> the device's status of a move handed to the RunEngine
+        self._motion: dict[str, dict[str, Any]] = {}  # ophyd-async: velocity etc., cached by refresh()
         self.trigger = bool(trigger)
         self.is_async = _is_async(device)
         self._bridge: _LoopBridge | None = None
@@ -558,6 +750,31 @@ class OphydInstrument(Instrument):
                 self._last_range[sname] = await asyncio.wait_for(_async_device_range(obj), self.timeout)
             except Exception as exc:
                 logger.debug("%s: refreshing %s failed: %s: %s", self.name, sname, type(exc).__name__, exc)
+            try:
+                await self._refresh_motion(sname, obj)
+            except Exception as exc:
+                logger.debug("%s: reading %s's motion parameters failed: %s: %s", self.name, sname, type(exc).__name__, exc)
+
+    async def _refresh_motion(self, sname: str, obj: Any) -> None:
+        """Velocity and acceleration (each refresh), deadband/resolution/precision (once), for move bounds and arrival checks."""
+        info = self._motion.setdefault(sname, {})
+        t = self.timeout
+        info["velocity"] = await _async_number_of(getattr(obj, "velocity", None), t)
+        info["acceleration"] = await _async_number_of(getattr(obj, "acceleration_time", None), t)
+        if "deadband" in info:
+            return
+        deadbands = [v for n in _DEADBAND_ATTRS if (v := await _async_number_of(getattr(obj, n, None), t)) and v > 0]
+        resolutions = [abs(v) for n in _RESOLUTION_ATTRS if (v := await _async_number_of(getattr(obj, n, None), t))]
+        precision = None
+        prec_sig = getattr(obj, "precision", None)
+        if callable(getattr(prec_sig, "get_value", None)):
+            with contextlib.suppress(Exception):
+                precision = _precision_of(await asyncio.wait_for(prec_sig.get_value(), t))
+        if precision is None and callable(getattr(obj, "describe", None)):
+            with contextlib.suppress(Exception):
+                desc = await asyncio.wait_for(_maybe_await(obj.describe()), t)
+                precision = next((p for d in desc.values() if (p := _precision_of(d.get("precision"))) is not None), None)
+        info.update(deadband=max(deadbands) if deadbands else None, resolution=max(resolutions) if resolutions else None, precision=precision)
 
     def _refresh_now(self) -> None:
         if self.on_loop():
@@ -623,9 +840,11 @@ class OphydInstrument(Instrument):
         out: dict[str, dict[str, Any]] = {}
         for sname, spec in settings.items():
             spec = dict(spec or {})
-            unknown = set(spec) - set(SETTING_FIELDS) - {"component"}
+            unknown = set(spec) - set(SETTING_FIELDS) - {"component", "tolerance"}
             if unknown:
                 raise ValueError(f"{self.name}: setting {sname!r} has unknown keys {sorted(unknown)}")
+            if spec.get("tolerance") is not None and not (_limit_value(spec["tolerance"]) or 0) > 0:
+                raise ValueError(f"{self.name}: setting {sname!r}: tolerance must be a positive number, not {spec['tolerance']!r}")
             spec.setdefault("component", "")
             obj = self._component(spec["component"])
             if not _is_settable(obj):
@@ -712,68 +931,252 @@ class OphydInstrument(Instrument):
         if spec is None:
             raise KeyError(f"{self.name} has no setting {setting!r} (settings: {', '.join(self._setting_specs) or 'none'})")
         obj = self._component(spec["component"])
-        cap: _Capture | None = getattr(self._tls, "capture", None)
+        ctx: _Capture | None = getattr(self._tls, "capture", None)
+        cap = ctx if ctx is not None and ctx.capture else None  # hand the status back rather than wait for it
+        kwargs = ctx.kwargs if ctx is not None else {}
         where = f"{self.name}.{setting}"
         if self.is_async:
-            self._apply_async(obj, setting, value, cap, where)
+            self._apply_async(obj, setting, value, ctx, cap, kwargs, where)
             return
+        current = self._classic_readback(obj) if _is_positioner(obj) else None
+        bound = self.move_timeout_for(setting, value, current=current, ctx=ctx)
+        self._defuse_superseded(obj, setting)
         try:
-            status = obj.set(value, **(cap.kwargs if cap is not None else {}))
+            status = obj.set(value, **kwargs)
         except ValueError as exc:  # includes ophyd's LimitError: the device itself refused the value
             raise ValueError(f"{where}: the device refused {value!r}: {exc}") from exc
         except Exception as exc:
             raise OSError(f"{where}: set({value!r}) failed: {type(exc).__name__}: {exc}") from exc
         self._values[setting] = float(value)
-        if cap is not None:  # a GuardedDevice under a RunEngine: the RE waits for the status
-            cap.status = status
+        if cap is not None:  # a GuardedDevice under a RunEngine: the RE waits for the status, within the bound
+            cap.status = self._bounded(status, obj, setting, value, bound, where)
             return
-        if status is None or not hasattr(status, "wait"):
-            return
-        try:
-            status.wait(self.timeout)
-        except Exception as exc:
-            raise OSError(f"{where}: moving to {value!r} did not complete within {self.timeout}s: {type(exc).__name__}: {exc}") from exc
+        if status is not None and hasattr(status, "wait"):
+            try:
+                status.wait(bound)
+            except Exception as exc:
+                if not getattr(status, "done", True):  # our wait ran out, not the device's own timeout: stop it
+                    self._stop_component(obj, where)
+                    raise OSError(f"{where}: moving to {value!r} did not complete within {bound:g}s; commanded stop(): {type(exc).__name__}: {exc}") from exc
+                raise OSError(f"{where}: moving to {value!r} failed: {type(exc).__name__}: {exc}") from exc
+        if self._verify_wanted(obj, setting):
+            self._check_arrived(obj, setting, value, where)
 
-    def _apply_async(self, obj: Any, setting: str, value: float, cap: _Capture | None, where: str) -> None:
+    def _apply_async(self, obj: Any, setting: str, value: float, ctx: _Capture | None, cap: _Capture | None, kwargs: dict[str, Any], where: str) -> None:
+        current = self._values.get(setting)  # refreshed in the RunEngine before each guarded set, and by bench.set
+        bound = self.move_timeout_for(setting, value, current=current, ctx=ctx)
         if self.on_loop():
             # On the loop's thread (a GuardedDevice under the RunEngine, or a bench call made from a callback
             # there): start the move, which needs this running loop, and never block it.
             try:
-                status = obj.set(value, **(cap.kwargs if cap is not None else {}))
+                status = obj.set(value, **kwargs)
             except ValueError as exc:
                 raise ValueError(f"{where}: the device refused {value!r}: {exc}") from exc
             except Exception as exc:
                 raise OSError(f"{where}: set({value!r}) failed: {type(exc).__name__}: {exc}") from exc
             self._values[setting] = float(value)
             if cap is not None:
-                cap.status = status
+                cap.status = self._bounded(status, obj, setting, value, bound, where)
             elif status is not None and callable(getattr(status, "add_callback", None)):
                 logger.info("%s: set(%r) started on the RunEngine's loop thread; not waiting for it", where, value)
                 status.add_callback(lambda st: st.success or logger.error("%s: set(%r) failed: %s", where, value, _status_exception(st)))
             return
 
-        async def move() -> None:
-            await _maybe_await(obj.set(value, **(cap.kwargs if cap is not None else {})))
+        verify = self._verify_wanted(obj, setting)
+
+        async def move() -> Any:
+            await _maybe_await(obj.set(value, **kwargs))
+            if not verify:
+                return None
+            tol = self.tolerance_for(setting, value)
+            deadline = time.monotonic() + _SETTLE_S
+            while True:
+                rb = await asyncio.wait_for(_async_position(obj), self.timeout)
+                rb = _limit_value(rb) if not isinstance(rb, bool) else None
+                if rb is not None and abs(rb - value) <= tol:
+                    return rb
+                if time.monotonic() >= deadline:
+                    raise _ShortOfTarget(rb, tol)
+                await asyncio.sleep(0.02)
 
         try:
-            self._run(move, f"set({value!r})")
+            self._run(move, f"set({value!r})", timeout=bound)
         except _LoopBusy as exc:  # started; the loop's thread is waiting for the bench, so don't hold the bench for it
             self._values[setting] = float(value)
             self.unconfirmed.append({"instrument": self.name, "setting": setting, "value": float(value), "why": str(exc)})
             logger.warning("%s: %s", where, exc)
             return
+        except _ShortOfTarget as exc:
+            if exc.readback is not None:
+                self._values[setting] = exc.readback
+            raise OSError(self._short_message(where, value, exc.readback, exc.tolerance)) from None
         except ValueError as exc:
             raise ValueError(f"{where}: the device refused {value!r}: {exc}") from exc
+        except TimeoutError as exc:
+            self._stop_component(obj, where)
+            raise OSError(f"{where}: moving to {value!r} did not complete within {bound:g}s; commanded stop(): {type(exc).__name__}: {exc}") from exc
         except Exception as exc:
             if "limit" in type(exc).__name__.lower():  # ophyd-async's MotorLimitsError: the device refused before moving
                 raise ValueError(f"{where}: the device refused {value!r}: {exc}") from exc
-            raise OSError(f"{where}: moving to {value!r} failed or did not complete within {self.timeout}s: {type(exc).__name__}: {exc}") from exc
+            raise OSError(f"{where}: moving to {value!r} failed: {type(exc).__name__}: {exc}") from exc
         self._values[setting] = float(value)
 
+    # --- move bounds, arrival checks, stops ----------------------------------------------
+    def move_timeout_for(self, setting: str, value: float, *, current: float | None = None, ctx: _Capture | None = None) -> float:
+        """The bound, in seconds, on moving ``setting`` to ``value`` (see the class docstring for the order)."""
+        if ctx is not None and ctx.timeout is not None:
+            return float(ctx.timeout)
+        if self.move_timeout is not None:
+            return self.move_timeout
+        if ctx is not None and ctx.fallback is not None:
+            return float(ctx.fallback)
+        velocity, accel = self._motion_parameters(setting)
+        if velocity is not None and velocity > 0 and current is not None and math.isfinite(current):
+            return 2.0 * (abs(float(value) - current) / velocity + 2.0 * max(accel or 0.0, 0.0)) + _MOVE_MARGIN_S
+        return self.default_move_timeout
+
+    def _motion_parameters(self, setting: str) -> tuple[float | None, float | None]:
+        if self.is_async:
+            info = self._motion.get(setting, {})
+            return info.get("velocity"), info.get("acceleration")
+        try:
+            obj = self._component(self._setting_specs[setting]["component"])
+        except KeyError:
+            return None, None
+        return _number_of(getattr(obj, "velocity", None)), _number_of(getattr(obj, "acceleration", None))
+
+    def _span(self, setting: str) -> float | None:
+        spec = self._setting_specs[setting]
+        lo, hi = spec.get("minimum"), spec.get("maximum")
+        rng = self._last_range.get(setting)
+        if rng is not None:
+            lo = rng[0] if lo is None else (lo if rng[0] is None else max(lo, rng[0]))
+            hi = rng[1] if hi is None else (hi if rng[1] is None else min(hi, rng[1]))
+        if lo is None or hi is None or not hi > lo:
+            return None
+        return float(hi) - float(lo)
+
+    def tolerance_for(self, setting: str, value: float) -> float:
+        """How close the readback must come to ``value`` for a move to count as arrived (see the class docstring)."""
+        spec = self._setting_specs[setting]
+        if spec.get("tolerance") is not None:
+            return float(spec["tolerance"])
+        if self.tolerance is not None:
+            return self.tolerance
+        if self.is_async:
+            info = self._motion.get(setting, {})
+            deadband, resolution, precision = info.get("deadband"), info.get("resolution"), info.get("precision")
+        else:
+            obj = self._component(spec["component"])
+            deadbands = [v for n in _DEADBAND_ATTRS if (v := _number_of(getattr(obj, n, None))) and v > 0]
+            resolutions = [abs(v) for n in _RESOLUTION_ATTRS if (v := _number_of(getattr(obj, n, None)))]
+            deadband = max(deadbands) if deadbands else None
+            resolution = max(resolutions) if resolutions else None
+            try:
+                precision = _precision_of(getattr(obj, "precision", None))
+            except Exception:
+                precision = None
+        noise = 1e-9 * max(1.0, abs(float(value)))
+        if deadband:
+            return deadband + noise
+        candidates = [c for c in (resolution, None if precision is None else 10.0**-precision) if c]
+        span = self._span(setting)
+        if span:
+            candidates.append(1e-3 * span)
+        return (max(candidates) if candidates else 1e-3 * max(1.0, abs(float(value)))) + noise
+
+    def _verify_wanted(self, obj: Any, setting: str) -> bool:
+        if self.verify is not None:
+            return bool(self.verify)
+        return _is_positioner(obj) or self._setting_specs[setting].get("tolerance") is not None or self.tolerance is not None
+
+    @staticmethod
+    def _classic_readback(obj: Any) -> float | None:
+        try:
+            v = obj.position if hasattr(type(obj), "position") else obj.get()
+        except Exception:
+            return None
+        if isinstance(v, bool) or not isinstance(v, numbers.Real) or not math.isfinite(float(v)):
+            return None
+        return float(v)
+
+    def _check_arrived(self, obj: Any, setting: str, value: float, where: str) -> float:
+        """The readback once it is within tolerance of ``value``; OSError if it isn't within the settle time."""
+        tol = self.tolerance_for(setting, value)
+        deadline = time.monotonic() + _SETTLE_S
+        while True:
+            rb = self._classic_readback(obj)
+            if rb is not None and abs(rb - value) <= tol:
+                return rb
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        if rb is not None:
+            self._values[setting] = rb
+        raise OSError(self._short_message(where, value, rb, tol))
+
+    @staticmethod
+    def _short_message(where: str, value: float, readback: float | None, tol: float) -> str:
+        if readback is None:
+            return f"{where}: the move to {value!r} reported done, but its readback couldn't be read to confirm it arrived"
+        return f"{where}: the move to {value!r} reported done, but the readback is {readback!r} (off by {abs(readback - value):.6g}, tolerance {tol:.3g}): it stopped short of the target"
+
+    def _defuse_superseded(self, obj: Any, setting: str) -> None:
+        """Keep a move this set supersedes from stopping the device when it fails.
+
+        A new ``set`` fails the positioner's in-flight ``MoveStatus``, and ophyd's
+        ``DeviceStatus._handle_failure`` then calls ``device.stop()``: inline if the status has
+        no timeout, but from the status's callback thread if it has one, where the stop can
+        reach the IOC just after the new setpoint and halt the new move (an emergency stop's
+        safe default, for one). The device's own stop() is called there, not the guard's.
+        """
+        statuses = [self._inflight.pop(setting, None)]
+        with contextlib.suppress(Exception):  # statuses of moves made outside Labframe, still waiting on this positioner
+            subs = getattr(obj, "_unwrapped_callbacks", {}).get(getattr(obj, "_SUB_REQ_DONE", None)) or {}
+            statuses += [getattr(cb, "__self__", None) for cb in list(subs.values())]
+        for st in statuses:
+            if st is not None and hasattr(st, "_call_stop_on_failure") and not getattr(st, "done", True):
+                st._call_stop_on_failure = False
+
+    def _bounded(self, status: Any, obj: Any, setting: str, value: float, bound: float, where: str) -> Any:
+        """``status`` with a deadline of ``bound`` seconds (unchanged if it is already done or has no callbacks)."""
+        if status is None or not callable(getattr(status, "add_callback", None)) or getattr(status, "done", False):
+            return status
+        if not self.is_async:
+            self._inflight[setting] = status
+        message = f"{where}: the move to {value!r} did not complete within {bound:g}s; Labframe commanded stop()"
+        return _BoundedStatus(status, bound, lambda: self._stop_component(obj, where), message)
+
+    def _stop_component(self, obj: Any, where: str) -> None:
+        """Command ``obj.stop()`` (best effort, never blocks on an ophyd-async device's loop)."""
+        stop = getattr(obj, "stop", None)
+        if not callable(stop):
+            logger.warning("%s: a move timed out and %r has no stop(); it may still be moving", where, getattr(obj, "name", obj))
+            return
+        logger.warning("%s: a move timed out; commanding stop()", where)
+        try:
+            if not self.is_async:
+                _call_stop(stop)
+                return
+
+            async def astop() -> None:
+                await _maybe_await(_call_stop(stop))
+
+            if self.on_loop():
+                task = asyncio.ensure_future(astop())
+                task.add_done_callback(lambda f: _log_late_failure(f, f"{where}: stop()"))
+            else:
+                assert self._bridge is not None
+                fut = asyncio.run_coroutine_threadsafe(astop(), self._bridge.loop)
+                fut.add_done_callback(lambda f: _log_late_failure(f, f"{where}: stop()"))
+        except Exception:
+            logger.exception("%s: stop() after a timeout failed", where)
+
     @contextmanager
-    def _capturing(self, kwargs: dict[str, Any]) -> Iterator[_Capture]:
-        """Within this block (on this thread), apply() hands back the status instead of waiting for it."""
-        cap = _Capture(dict(kwargs))
+    def _capturing(self, kwargs: dict[str, Any], *, capture: bool = True, timeout: float | None = None, fallback: float | None = None) -> Iterator[_Capture]:
+        """Within this block (on this thread), apply() hands back the status instead of waiting for it
+        (``capture``), and bounds the move by the guard's ``timeout`` / the install's ``fallback``."""
+        cap = _Capture(dict(kwargs), capture=capture, timeout=timeout, fallback=fallback)
         prev = getattr(self._tls, "capture", None)
         self._tls.capture = cap
         try:
@@ -825,8 +1228,10 @@ def ophyd_bench(
     store: Any = ".labframe",
     *,
     envelopes: dict[str, dict[str, Any]] | None = None,
-    timeout: float = 30.0,
+    timeout: float | None = None,
     loop: Any = None,
+    move_timeout: float | None = None,
+    default_move_timeout: float = DEFAULT_MOVE_TIMEOUT,
     **bench_kwargs: Any,
 ) -> Bench:
     """A Bench of ophyd and/or ophyd-async devices: ``{"m1": m1, "det": det}``.
@@ -834,9 +1239,13 @@ def ophyd_bench(
     ``envelopes[name]`` is the envelope of that device's own setting (``position`` for a
     positioner, ``value`` for a signal), e.g. ``{"minimum": -5, "maximum": 5, "max_step": 1,
     "approval_above": 4, "default": 0}``. For several settings per device, pass an
-    :class:`OphydInstrument` as the value instead. ``loop`` is the event loop ophyd-async
-    devices were connected in (default: the current RunEngine's). Other keyword arguments go
-    to :class:`~labframe.bench.Bench` (``approval_actors``, ``interlocks``, ``armed``, ...).
+    :class:`OphydInstrument` as the value instead. An envelope may carry a ``tolerance``
+    for the arrival check. ``timeout`` (reads, connects, and moves), ``move_timeout`` (moves
+    only) and ``default_move_timeout`` (when no bound is configured or can be derived from
+    velocity; 60 s) go to each :class:`OphydInstrument` built here. ``loop`` is the event
+    loop ophyd-async devices were connected in (default: the current RunEngine's). Other
+    keyword arguments go to :class:`~labframe.bench.Bench` (``approval_actors``,
+    ``interlocks``, ``armed``, ...).
     """
     from labframe.bench import Bench
 
@@ -852,13 +1261,14 @@ def ophyd_bench(
             instruments[name] = dev
             continue
         env = envelopes.get(name)
+        opts: dict[str, Any] = {"timeout": timeout, "loop": loop, "move_timeout": move_timeout, "default_move_timeout": default_move_timeout}
         if env is not None:
             if not _is_settable(dev):
                 raise ValueError(f"{name}: an envelope was given but {getattr(dev, 'name', dev)!r} is not settable")
             default = "position" if _is_positioner(dev) else "value"
-            instruments[name] = OphydInstrument(name, dev, settings={default: dict(env)}, timeout=timeout, loop=loop)
+            instruments[name] = OphydInstrument(name, dev, settings={default: dict(env)}, **opts)
         else:
-            instruments[name] = OphydInstrument(name, dev, timeout=timeout, loop=loop)
+            instruments[name] = OphydInstrument(name, dev, **opts)
     bench_kwargs.setdefault("name", "bluesky-bench")
     return Bench(instruments, store, **bench_kwargs)
 
@@ -933,7 +1343,11 @@ class GuardedDevice:
     (or :class:`~labframe.bench.ApprovalRequired`) from ``set`` before the device is
     touched; under a RunEngine that exception is thrown into the plan, which ends with
     ``exit_status='fail'`` and re-raises it from ``RE(...)``. Accepted moves return the
-    device's own status object, which the RunEngine waits for.
+    device's status object, which the RunEngine waits for, with a deadline: if the move
+    isn't done within its bound (``move_timeout`` here, else the instrument's, else
+    ``install(..., move_timeout=)``, else derived from velocity, else 60 s), Labframe
+    commands the device's ``stop()``, fails the status with :class:`TimeoutError`, and
+    records an instrument fault.
 
     The proxy exposes what the RunEngine uses (``name``, ``read``, ``describe``,
     ``read_configuration``, ``trigger``, ``stage``/``unstage``, ``stop``, ``position``,
@@ -950,12 +1364,13 @@ class GuardedDevice:
             cls = _guard_class(device)
         return super().__new__(cls)
 
-    def __init__(self, device: Any, bench: Bench, instrument: str, setting: str | None, actor: str | None = None):
+    def __init__(self, device: Any, bench: Bench, instrument: str, setting: str | None, actor: str | None = None, move_timeout: float | None = None):
         self._device = device
         self._bench = bench
         self._instrument = instrument
         self._setting = setting
         self.actor = actor
+        self.move_timeout = None if move_timeout is None else float(move_timeout)  # beats the instrument's and the install's bound
         self._epoch = 0  # bumped by every set and stop: a failed status from an older epoch isn't a fault
 
     # --- identity ---------------------------------------------------------------------
@@ -1025,14 +1440,15 @@ class GuardedDevice:
         # Hand the device's status back (the RunEngine waits for it) for classic ophyd, and for ophyd-async
         # on the RunEngine's loop thread; off that thread an ophyd-async move is awaited by apply().
         capture = isinstance(inst, OphydInstrument) and (not inst.is_async or inst.on_loop())
+        fallback = safety.move_timeout if safety is not None else None
         status = None
         try:
             with _bench_held(bench):
                 self._epoch += 1
                 epoch = self._epoch
-                if capture:
-                    assert isinstance(inst, OphydInstrument)
-                    with inst._capturing(kwargs) as cap:  # refusals (SafetyError, ApprovalRequired) raise here, device untouched
+                if isinstance(inst, OphydInstrument):
+                    # refusals (SafetyError, ApprovalRequired) raise here, device untouched
+                    with inst._capturing(kwargs, capture=capture, timeout=self.move_timeout, fallback=fallback) as cap:
                         bench.set(self._instrument, self._setting, value, actor=actor, reason=reason)
                     status = cap.status
                 else:
@@ -1063,7 +1479,8 @@ class GuardedDevice:
         if exc is None or isinstance(exc, (asyncio.CancelledError, concurrent.futures.CancelledError)) or type(exc).__name__ in ("StoppedError", "CancelledError"):
             return
         safety = _SAFETY.get(self._bench)
-        if safety is not None and safety._plan is not None and safety._plan.abort_requested:
+        plan = safety._plan if safety is not None else None  # now: the RunEngine may finish (and clear it) before record() runs
+        if plan is not None and plan.abort_requested:
             return
         bench, name, setting = self._bench, self._instrument, self._setting
 
@@ -1074,10 +1491,13 @@ class GuardedDevice:
                 with bench._lock:
                     if name in bench.faults:
                         return
-                    err = OSError(f"{name}.{setting}: the move to {value!r} failed after it started: {type(exc).__name__}: {exc}")
+                    if isinstance(exc, TimeoutError):  # Labframe's move bound (or the device's own timeout) ran out
+                        err = OSError(f"{name}.{setting}: the move to {value!r} failed after it started: it timed out: {exc}")
+                    else:
+                        err = OSError(f"{name}.{setting}: the move to {value!r} failed after it started: {type(exc).__name__}: {exc}")
                     fault = bench._fault(name, err, actor, during=f"set {setting}={value}")
-                if safety is not None and safety._plan is not None:
-                    safety._plan.fault = str(fault)
+                if plan is not None:  # _finish() joins this thread before it writes the run's record
+                    plan.fault = str(fault)
             except Exception:
                 logger.exception("labframe: recording the fault of %s failed", name)
 
@@ -1147,12 +1567,15 @@ def _find(bench: Bench, obj: Any) -> tuple[str, str | None] | None:
     return None
 
 
-def guard(device: Any, bench: Bench, name: str | None = None, *, setting: str | None = None, actor: str | None = None) -> GuardedDevice:
+def guard(
+    device: Any, bench: Bench, name: str | None = None, *, setting: str | None = None, actor: str | None = None, move_timeout: float | None = None
+) -> GuardedDevice:
     """Wrap an ophyd device (or component) that is on ``bench`` so every ``set`` goes through it.
 
     ``name`` is the bench instrument (found by identity if omitted); ``setting`` picks one of
-    its settings (default: the one whose component is ``device``). Raises :class:`KeyError`
-    if the bench doesn't wrap the device.
+    its settings (default: the one whose component is ``device``). ``move_timeout`` bounds
+    this guard's moves, overriding the instrument's and the install's bound. Raises
+    :class:`KeyError` if the bench doesn't wrap the device.
     """
     if isinstance(device, GuardedDevice):
         device = device.device
@@ -1166,7 +1589,7 @@ def guard(device: Any, bench: Bench, name: str | None = None, *, setting: str | 
             s = setting
         elif s is None and inst.device is not device:
             raise KeyError(f"instrument {name!r} does not wrap {getattr(device, 'name', device)!r}")
-        return GuardedDevice(device, bench, name, s, actor=actor)
+        return GuardedDevice(device, bench, name, s, actor=actor, move_timeout=move_timeout)
     found = _find(bench, device)
     if found is None:
         dname = getattr(device, "name", repr(device))
@@ -1178,7 +1601,7 @@ def guard(device: Any, bench: Bench, name: str | None = None, *, setting: str | 
     if setting is not None:
         bench.instrument(inst_name).setting(setting)
         s = setting
-    return GuardedDevice(device, bench, inst_name, s, actor=actor)
+    return GuardedDevice(device, bench, inst_name, s, actor=actor, move_timeout=move_timeout)
 
 
 # =========================================================================================
@@ -1602,7 +2025,9 @@ class LabframeSafety:
       and drives this process's devices to their defaults too.
 
     ``require_lookahead`` (default: for actors the bench gates with approvals, i.e. agents)
-    refuses plans that can't be dry-run in full.
+    refuses plans that can't be dry-run in full. ``move_timeout`` bounds every guarded move
+    whose guard and instrument don't set their own bound (it beats the bound derived from
+    distance / velocity).
     """
 
     def __init__(
@@ -1616,6 +2041,7 @@ class LabframeSafety:
         require_lookahead: bool | None = None,
         poll_s: float | None = 0.5,
         max_messages: int = 200_000,
+        move_timeout: float | None = None,
     ):
         if unguarded not in ("refuse", "allow"):
             raise ValueError("unguarded must be 'refuse' or 'allow'")
@@ -1627,6 +2053,7 @@ class LabframeSafety:
         self.require_lookahead = require_lookahead
         self.poll_s = poll_s
         self.max_messages = max_messages
+        self.move_timeout = None if move_timeout is None else float(move_timeout)
         self.last_run: dict[str, Any] | None = None
         self._override: str | None = None
         self._plan: _PlanState | None = None
@@ -2152,7 +2579,9 @@ def install(RE: Any, bench: Bench, actor: str = "script", **options: Any) -> Lab
     ``unguarded`` (``"refuse"``: sets to devices the bench doesn't know are refused;
     ``"allow"``: let through and logged), ``lookahead`` (dry-run each plan first, default
     True), ``require_lookahead`` (default: for agents), ``poll_s`` (cross-process e-stop
-    polling during plans, default 0.5 s; None to disable).
+    polling during plans, default 0.5 s; None to disable), ``move_timeout`` (seconds: the
+    bound on guarded moves whose guard and instrument set none; a move still running then is
+    stopped, fails the plan, and is an instrument fault).
     """
     return LabframeSafety(RE, bench, actor, **options).install()
 
