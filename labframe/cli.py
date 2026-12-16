@@ -255,10 +255,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _http(url: str, method: str = "GET", body: dict[str, Any] | None = None) -> Any:
+def _http(url: str, method: str = "GET", body: dict[str, Any] | None = None, operator: bool = False) -> Any:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
-    token = os.environ.get("LABFRAME_TOKEN")
+    # Deciding approvals on a server needs the operator token; the agent token only lets you read.
+    names = ("LABFRAME_OPERATOR_TOKEN",) if operator else ("LABFRAME_OPERATOR_TOKEN", "LABFRAME_AGENT_TOKEN", "LABFRAME_TOKEN")
+    token = next((os.environ[n] for n in names if os.environ.get(n)), None)
+    if operator and not token:
+        raise ValueError("deciding on a server needs the operator token: set LABFRAME_OPERATOR_TOKEN (see `labframe serve` output)")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=10) as resp:
@@ -280,7 +284,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
     action = "deny" if args.deny else "approve"
     who = f"human:{os.environ.get('USER', 'cli')}"
     if args.url:
-        _print(_http(f"{args.url}/api/approvals/{args.id}/{action}", "POST", {"by": who, "reason": args.reason}))
+        _print(_http(f"{args.url}/api/approvals/{args.id}/{action}", "POST", {"by": who, "reason": args.reason}, operator=True))
         return 0
     from labframe.state import decide_offline
 

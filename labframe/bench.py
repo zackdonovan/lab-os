@@ -32,12 +32,25 @@ from typing import Any
 import yaml
 
 from labframe.analysis import DEFAULT_SIM_RULES, StreamAnalyzer, rules_from_config
-from labframe.instruments import Instrument, SafetyError
+from labframe.instruments import Instrument, SafetyError, as_finite, safe_repr
+from labframe.ledger import Ledger
 from labframe.runs import Run, RunStore
 from labframe.sim import RealClock, SimClock, SimInstrument
-from labframe.state import Approval, BenchState
+from labframe.state import MAX_LEASE_S, Approval, BenchState
 
 APPROVAL_LEASE_S = 15 * 60
+MAX_PENDING_APPROVALS = 25  # an agent can't bury a person in approval requests
+UNGATED_ACTORS = ("human", "script", "system")
+
+
+def actor_kind(actor: str) -> str:
+    """The principal kind of an actor string: ``"agent:claude"`` -> ``"agent"``."""
+    return str(actor).split(":", 1)[0].strip().lower()
+
+
+def is_person(actor: str) -> bool:
+    """True for ``"human"`` and ``"human:<name>"`` exactly (not ``"humanoid:..."``)."""
+    return actor == "human" or (isinstance(actor, str) and actor.startswith("human:"))
 
 logger = logging.getLogger("labframe")
 
@@ -82,6 +95,8 @@ class Interlock:
     message: str = ""
 
     def condition_holds(self, value: float) -> bool:
+        if as_finite(value) is None:  # NaN compares false with everything; never let it pass
+            return False
         if self.max_abs is not None and abs(value) > self.max_abs:
             return False
         if self.minimum is not None and value < self.minimum:
@@ -170,6 +185,7 @@ class Bench:
         config: dict[str, Any] | None = None,
         name: str = "bench",
         approval_actors: tuple[str, ...] = ("agent",),
+        ungated_actors: tuple[str, ...] = UNGATED_ACTORS,
         approval_mode: str = "enforce",
         interlocks: list[Interlock] | None = None,
         signer: Any = None,
@@ -185,11 +201,15 @@ class Bench:
         self.config = config
         self.name = name
         self.approval_actors = approval_actors
+        self.ungated_actors = ungated_actors
         self.approval_mode = approval_mode  # "enforce", or "record" on rehearsal twins
         self.active_run: Run | None = None
         self.state = BenchState(self.store.root)
+        # Actions taken while no run is open still need a durable, attributed record.
+        self.activity = Ledger(self.store.root / "bench" / "activity.ndjson")
         self.recovered = self.store.recover_interrupted()
         self._last_set: dict[tuple[str, str], float] = {}
+        self._last_value: dict[tuple[str, str], float] = {}  # what this bench last applied, if the driver can't say
         self._alerts: list[dict[str, Any]] = []
         self._subscribers: list[Callable[[dict[str, Any]], None]] = []
         self._lock = threading.RLock()
@@ -203,6 +223,9 @@ class Bench:
         self.watch = {k: float(v) for k, v in (watch or {}).items() if float(v) > 0}
         self._last_watch: dict[str, float] = {}
         self._last_reading: dict[str, dict[str, float]] = {}
+        for iname, inst in self.instruments.items():  # an unsound envelope makes every check meaningless
+            for spec in inst.envelope_settings():
+                spec.validate(iname)
 
     @property
     def stopped(self) -> dict[str, Any] | None:
@@ -311,8 +334,13 @@ class Bench:
                 logger.exception("telemetry/event subscriber %r failed", cb)
 
     def _log(self, type: str, data: dict[str, Any], actor: str = "system") -> None:
+        """Record an event in the active run's ledger, or, with no run open, in the bench's
+        hash-chained activity ledger (``<store>/bench/activity.ndjson``), so skipping
+        ``start_run`` doesn't keep an action out of the record."""
         if self.active_run is not None:
             self.store.append_event(self.active_run.run_id, type, data, actor=actor, ts=self.clock.now())
+        else:
+            self.activity.append(type, data, actor=actor, ts=self.clock.now())
         run_id = self.active_run.run_id if self.active_run is not None else None
         self._emit({"kind": "event", "type": type, "actor": actor, "data": data, "ts": self.clock.now(), "run_id": run_id})
 
@@ -357,8 +385,9 @@ class Bench:
         return out
 
     def wait(self, seconds: float, actor: str = "script", reason: str | None = None) -> None:
-        if seconds < 0 or seconds > 24 * 3600:
-            raise ValueError("wait must be between 0 s and 24 h")
+        seconds = as_finite(seconds)  # type: ignore[assignment]
+        if seconds is None or seconds < 0 or seconds > 24 * 3600:
+            raise ValueError("wait must be a number of seconds between 0 and 24 h")
         self._log("action.wait", {"seconds": seconds, "reason": reason}, actor=actor)
         if not self.watch:
             self.clock.sleep(seconds)
@@ -386,10 +415,20 @@ class Bench:
         with self._lock:
             inst = self.instrument(name)
             spec = inst.setting(setting)
-            current = inst.current_settings().get(setting)
+            current = as_finite(inst.current_settings().get(setting))
+            if current is None:  # the driver can't say; fall back to what this bench last applied
+                current = self._last_value.get((name, setting))
             now = self.clock.now()
-            attempt = {"instrument": name, "setting": setting, "value": value, "previous": current, "reason": reason}
+            as_number = as_finite(value)
+            attempt = {"instrument": name, "setting": setting, "value": safe_repr(value) if as_number is None else as_number, "previous": current, "reason": reason}
             try:
+                self.state.sync()
+                if self.state.tampered:
+                    raise SafetyError(
+                        f"the bench state ledger failed verification ({self.state.tampered}); approvals and stops can't be "
+                        "trusted, so every change is refused until a person inspects and restores it",
+                        rule="state_tampered",
+                    )
                 if not self.armed:
                     raise SafetyError(
                         "the bench is not armed: it is read-only until a person runs `labframe arm` after reviewing its config",
@@ -409,7 +448,15 @@ class Bench:
                         details=stopped,
                     )
                 spec.check(value, current)
-                self._check_interlocks(name, setting, float(value))
+                value = float(value)
+                if current is None and spec.max_step is not None and value != spec.default:
+                    raise SafetyError(
+                        f"{name}.{setting}: its current value is unknown, so the max step of {spec.max_step}{spec.unit} can't "
+                        f"be checked; only its safe default ({spec.default}) may be set until the value is known",
+                        rule="max_step_unknown_current",
+                        details={"max_step": spec.max_step, "default": spec.default, "requested": value},
+                    )
+                self._check_interlocks(name, setting, value)
                 last = self._last_set.get((name, setting))
                 if spec.min_interval_s and last is not None and now - last < spec.min_interval_s:
                     raise SafetyError(
@@ -419,21 +466,38 @@ class Bench:
             except SafetyError as exc:
                 self._log("action.refused", {**attempt, "rule": exc.rule, "message": str(exc)}, actor=actor)
                 raise
-            if spec.needs_approval(float(value)) and actor.split(":")[0] in self.approval_actors:
-                if not self._lease_allows(name, setting, float(value), now):
+            if spec.needs_approval(value) and self.requires_approval(actor):
+                if not self._lease_allows(name, setting, value, now):
                     if self.approval_mode == "record":
                         self._log("approval.would_require", attempt, actor=actor)
                     else:
-                        approval = self._request_approval(name, setting, float(value), actor, reason, now)
+                        try:
+                            approval = self._request_approval(name, setting, value, actor, reason, now)
+                        except SafetyError as exc:
+                            self._log("action.refused", {**attempt, "rule": exc.rule, "message": str(exc)}, actor=actor)
+                            raise
                         raise ApprovalRequired(approval)
             try:
-                inst.apply(setting, float(value))
+                inst.apply(setting, value)
             except IO_ERRORS as exc:
                 raise self._fault(name, exc, actor, during=f"set {setting}={value}") from exc
+            self._last_value[(name, setting)] = value
             self._last_set[(name, setting)] = now
             self.analyzer.setting_changed(name, now)
             self._log("action.set", attempt, actor=actor)
             return {"status": "applied", **attempt, "unit": spec.unit}
+
+    def requires_approval(self, actor: str) -> bool:
+        """Whether ``actor``'s requests above an approval threshold wait for a person.
+
+        Default-deny: every actor is gated unless its kind (the part before ``:``) is in
+        ``ungated_actors`` (``human``, ``script``, ``system``) and not in
+        ``approval_actors``. So ``agent:x``, ``Agent:x``, ``agentx``, and ``zack`` are all
+        gated. In-process Python callers choose their own actor string (they are trusted
+        code); the MCP and HTTP surfaces derive it from the transport instead.
+        """
+        kind = actor_kind(actor)
+        return kind in {k.lower() for k in self.approval_actors} or kind not in {k.lower() for k in self.ungated_actors}
 
     def _lease_allows(self, name: str, setting: str, value: float, now: float) -> bool:
         self.state.sync()
@@ -446,9 +510,15 @@ class Bench:
 
     def _request_approval(self, name: str, setting: str, value: float, actor: str, reason: str | None, now: float) -> Approval:
         self.state.sync()
-        for a in self.state.approvals.values():
-            if a.status == "pending" and (a.instrument, a.setting) == (name, setting) and value <= a.value:
+        pending = [a for a in self.state.approvals.values() if a.status == "pending"]
+        for a in pending:
+            if (a.instrument, a.setting) == (name, setting) and value <= a.value:
                 return a
+        if len(pending) >= MAX_PENDING_APPROVALS:
+            raise SafetyError(
+                f"{len(pending)} approval requests are already waiting for a person; wait for them to be decided",
+                rule="too_many_pending_approvals",
+            )
         approval = Approval(
             id=f"apr-{secrets.token_hex(3)}",
             instrument=name,
@@ -471,12 +541,13 @@ class Bench:
         with self._lock:
             spec = self.instrument(name).setting(setting)
             spec.check(value, None)  # range only; the step limit applies when it's actually set
+            value = float(value)
             now = self.clock.now()
-            if not spec.needs_approval(float(value)) or actor.split(":")[0] not in self.approval_actors:
+            if not spec.needs_approval(value) or not self.requires_approval(actor):
                 return {"status": "not_needed", "instrument": name, "setting": setting, "value": value}
-            if self._lease_allows(name, setting, float(value), now):
+            if self._lease_allows(name, setting, value, now):
                 return {"status": "approved", "instrument": name, "setting": setting, "value": value}
-            raise ApprovalRequired(self._request_approval(name, setting, float(value), actor, reason, now))
+            raise ApprovalRequired(self._request_approval(name, setting, value, actor, reason, now))
 
     def approvals(self, status: str | None = "pending") -> list[dict[str, Any]]:
         self.state.sync()
@@ -484,6 +555,8 @@ class Bench:
 
     def _pending(self, approval_id: str) -> Approval:
         self.state.sync()
+        if self.state.tampered:
+            raise ValueError(f"the bench state ledger failed verification ({self.state.tampered}); refusing to decide on it")
         a = self.state.approvals[approval_id]
         if a.status != "pending":
             raise ValueError(f"approval {approval_id} is already {a.status}")
@@ -492,11 +565,14 @@ class Bench:
     def approve(self, approval_id: str, by: str = "human", lease_s: float = APPROVAL_LEASE_S) -> dict[str, Any]:
         with self._lock:
             self._require_person(by)
+            lease = as_finite(lease_s)
+            if lease is None or not 0 < lease <= MAX_LEASE_S:
+                raise ValueError(f"lease_s must be a number of seconds in (0, {MAX_LEASE_S:g}]")
             a = self._pending(approval_id)
             now = self.clock.now()
-            data = {**a.to_dict(), "status": "approved", "decided_by": by, "decided_at": now, "expires_at": now + lease_s}
+            data = {**a.to_dict(), "status": "approved", "decided_by": by, "decided_at": now, "expires_at": now + lease}
             self._record_state("approval.granted", data, actor=by)
-            return self.state.approvals[approval_id].to_dict()
+            return self._decided(approval_id, "approved")
 
     def deny(self, approval_id: str, by: str = "human", reason: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -504,20 +580,39 @@ class Bench:
             a = self._pending(approval_id)
             data = {**a.to_dict(), "status": "denied", "decided_by": by, "decided_at": self.clock.now(), "why": reason}
             self._record_state("approval.denied", data, actor=by)
-            return self.state.approvals[approval_id].to_dict()
+            return self._decided(approval_id, "denied")
+
+    def _decided(self, approval_id: str, expected: str) -> dict[str, Any]:
+        """The approval after a decision; if another process decided it first, theirs stands."""
+        a = self.state.approvals[approval_id]
+        if a.status != expected:
+            raise ValueError(f"approval {approval_id} was already {a.status} (decided elsewhere first)")
+        return a.to_dict()
 
     def _check_interlocks(self, name: str, setting: str, value: float) -> None:
+        """Fail closed: a faulted, unreadable, missing, non-numeric, or non-finite reading blocks the change."""
         for lock in self.interlocks:
             if (lock.block_device, lock.block_setting) != (name, setting) or value <= lock.above:
                 continue
-            reading = self.instrument(lock.device).read()  # fresh reading: never trust a stale one for safety
-            self._last_reading[lock.device] = reading
-            observed = reading.get(lock.metric)
-            if observed is None or not lock.condition_holds(float(observed)):
+            observed: Any = None
+            problem = None
+            if lock.device in self.faults:
+                problem = f"{lock.device} is faulted"
+            else:
+                try:
+                    reading = self.instrument(lock.device).read()  # fresh reading: never trust a stale one for safety
+                    self._last_reading[lock.device] = reading
+                    observed = reading.get(lock.metric)
+                except Exception as exc:  # an unreadable sensor never satisfies an interlock
+                    problem = f"{lock.device} could not be read ({type(exc).__name__}: {exc})"
+            value_ok = as_finite(observed)
+            if problem is None and value_ok is None:
+                problem = f"{lock.device}.{lock.metric} is {safe_repr(observed)}"
+            if problem is not None or not lock.condition_holds(value_ok):  # type: ignore[arg-type]
                 raise SafetyError(
-                    f"interlock: {lock.message or lock.describe()} ({lock.device}.{lock.metric} is {observed})",
+                    f"interlock: {lock.message or lock.describe()} ({problem or f'{lock.device}.{lock.metric} is {observed}'})",
                     rule="interlock",
-                    details={"interlock": lock.describe(), "observed": observed},
+                    details={"interlock": lock.describe(), "observed": safe_repr(observed)},
                 )
 
     def start_heartbeat(self) -> bool:
@@ -570,8 +665,9 @@ class Bench:
         )
 
     def reconnect(self, name: str, by: str = "human") -> dict[str, Any]:
-        """Reopen a faulted instrument's link, re-read its state, and clear the fault."""
+        """Reopen a faulted instrument's link, re-read its state, and clear the fault (people only)."""
         with self._lock:
+            self._require_person(by, "reconnect an instrument")
             inst = self.instrument(name)
             try:
                 if hasattr(inst, "reconnect"):
@@ -606,8 +702,12 @@ class Bench:
             return {"stopped": False, "was": was}
 
     def _require_person(self, by: str, what: str = "decide approvals") -> None:
-        """Approvals and resets are decisions for people, never for the actors they gate."""
-        if by.split(":")[0] in self.approval_actors or not by.startswith("human"):
+        """Approvals and resets are decisions for people, never for the actors they gate.
+
+        In-process callers are trusted to name themselves honestly; the HTTP API only
+        passes a ``human:`` actor here for a request carrying the operator token.
+        """
+        if not is_person(by) or actor_kind(by) in self.approval_actors:
             raise PermissionError(f"only a person (actor 'human:<name>') can {what}; got {by!r}")
 
     def safe_state(self, actor: str = "system", reason: str = "safe state", skip: tuple[str, ...] = ()) -> list[dict[str, Any]]:
@@ -621,6 +721,7 @@ class Bench:
                     entry: dict[str, Any] = {"instrument": name, "setting": spec.name, "value": spec.default}
                     try:  # one failing instrument must not keep the others from reaching safety
                         inst.apply(spec.name, spec.default)
+                        self._last_value[(name, spec.name)] = float(spec.default)
                         self.analyzer.setting_changed(name, self.clock.now())
                     except Exception as exc:
                         logger.exception("safe state: %s.%s failed", name, spec.name)
@@ -671,7 +772,10 @@ class Bench:
                 now=self.clock.now(),
             )
             self.active_run = run
-            self._log("run.started", {"experiment": experiment, "params": params or {}, "project": project}, actor=actor)
+            started: dict[str, Any] = {"experiment": experiment, "params": params or {}, "project": project}
+            if self.signer is not None:  # so deleting signature.json later doesn't pass as "never signed"
+                started["signer"] = self.signer.fingerprint
+            self._log("run.started", started, actor=actor)
             return run
 
     def end_run(

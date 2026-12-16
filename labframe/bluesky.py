@@ -1424,7 +1424,7 @@ def _walk(bench: Bench, gen: Any, actor: str, *, actor_for: Callable[[Any], str]
                 violations.append({**entry, "previous": current, "rule": exc.rule, "message": str(exc)})
             else:
                 who = actor_for(obj) if actor_for is not None else actor
-                if spec.needs_approval(float(value)) and who.split(":")[0] in bench.approval_actors:
+                if spec.needs_approval(float(value)) and bench.requires_approval(who):
                     a = approvals.setdefault(key, {"instrument": inst_name, "setting": sname, "threshold": spec.approval_above, "max_value": float(value), "steps": 0, "actor": who})
                     a["steps"] += 1
                     a["max_value"] = max(a["max_value"], float(value))
@@ -1697,7 +1697,7 @@ class LabframeSafety:
     def _requires_lookahead(self, actor: str) -> bool:
         if self.require_lookahead is not None:
             return self.require_lookahead
-        return actor.split(":")[0] in self.bench.approval_actors
+        return self.bench.requires_approval(actor)
 
     def guard_for(self, obj: Any) -> GuardedDevice | None:
         """The guard used for a raw bench device (cached), or None if the bench doesn't wrap it."""

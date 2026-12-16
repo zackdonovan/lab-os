@@ -16,9 +16,12 @@ def bench(tmp_path_factory):
     return b
 
 
+OPERATOR = {"Authorization": "Bearer op-secret"}  # approve/deny/reset are operator actions
+
+
 @pytest.fixture(scope="module")
 def client(bench):
-    with TestClient(create_app(bench)) as c:
+    with TestClient(create_app(bench, operator_token="op-secret")) as c:
         yield c
 
 
@@ -120,11 +123,12 @@ def test_approval_flow_over_http(client, bench):
     assert [a["id"] for a in pending] == [apr_id]
 
     # An agent can't approve its own request through the human endpoint.
-    assert client.post(f"/api/approvals/{apr_id}/approve", json={"by": "agent:claude"}).status_code == 403
+    assert client.post(f"/api/approvals/{apr_id}/approve", json={"by": "agent:claude"}, headers=OPERATOR).status_code == 403
+    assert client.post(f"/api/approvals/{apr_id}/approve").status_code == 401  # no operator token
 
-    approved = client.post(f"/api/approvals/{apr_id}/approve").json()
+    approved = client.post(f"/api/approvals/{apr_id}/approve", headers=OPERATOR).json()
     assert approved["status"] == "approved" and approved["decided_by"] == "human:dashboard"
-    assert client.post(f"/api/approvals/{apr_id}/approve").status_code == 409
+    assert client.post(f"/api/approvals/{apr_id}/approve", headers=OPERATOR).status_code == 409
     assert client.get("/api/approvals").json() == []
     assert client.get("/api/approvals", params={"status": "approved"}).json()[0]["id"] == apr_id
 
@@ -139,9 +143,9 @@ def test_deny_flow(client):
     first = client.post("/api/tools/set_instrument", json=args).json()
     assert first["error_type"] == "approval_required"
     apr_id = first["approval"]["id"]
-    denied = client.post(f"/api/approvals/{apr_id}/deny", json={"by": "human:dana", "reason": "too hot"}).json()
+    denied = client.post(f"/api/approvals/{apr_id}/deny", json={"by": "human:dana", "reason": "too hot"}, headers=OPERATOR).json()
     assert denied["status"] == "denied" and denied["decided_by"] == "human:dana"
-    assert client.post("/api/approvals/apr-nope/deny").status_code == 404
+    assert client.post("/api/approvals/apr-nope/deny", headers=OPERATOR).status_code == 404
 
 
 def test_bearer_token_on_posts(client, monkeypatch):
@@ -191,7 +195,7 @@ def test_stream_bridges_bench_records_and_unsubscribes(client, bench):
 
 
 def test_emergency_stop_and_reset(client, bench):
-    stopped = client.post("/api/estop", json={"reason": "smoke from the stage"})
+    stopped = client.post("/api/estop", json={"reason": "smoke from the stage"}, headers=OPERATOR)
     assert stopped.status_code == 200
     body = stopped.json()
     assert body["stopped"] is True and body["by"] == "human:dashboard" and body["reason"] == "smoke from the stage"
@@ -202,10 +206,11 @@ def test_emergency_stop_and_reset(client, bench):
     refused = client.post("/api/tools/set_instrument", json={"name": "smu", "setting": "voltage_v", "value": 0.1}).json()
     assert refused["ok"] is False and refused["error_type"] == "safety_refused" and refused["rule"] == "emergency_stop"
 
-    assert client.post("/api/reset", json={"by": "agent:claude"}).status_code == 403
+    assert client.post("/api/reset", json={"by": "agent:claude"}, headers=OPERATOR).status_code == 403
+    assert client.post("/api/reset").status_code == 401  # no operator token
     assert client.get("/api/bench").json()["stopped"] is not None
 
-    reset = client.post("/api/reset")
+    reset = client.post("/api/reset", headers=OPERATOR)
     assert reset.status_code == 200 and reset.json()["stopped"] is False
     assert client.get("/api/bench").json()["stopped"] is None
     ok = client.post("/api/tools/set_instrument", json={"name": "smu", "setting": "compliance_a", "value": 0.01}).json()

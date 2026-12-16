@@ -9,6 +9,18 @@ All of it is kept in ``<store>/bench/ledger.ndjson``, a hash-chained ledger of
 its own. The in-memory view is rebuilt by replaying it, and re-synced before
 every safety decision, so a person can approve from any process (including
 ``labframe approve --store``) and the bench serving the agent sees it at once.
+
+The chain is verified as it is replayed. An event that doesn't link to the one
+before it, was edited, or can't be parsed, and a ledger that shrank or vanished
+under a running bench, mark the state ``tampered``; the bench then refuses every
+change until a person restores the file. Decisions are only honoured from
+``human:`` actors, only for pending requests (the first decision wins), and leases
+are capped at :data:`MAX_LEASE_S`.
+
+What this does *not* stop: someone who can write the store can rewrite the
+whole file with recomputed hashes, or delete it before a bench starts. File
+permissions (run the bench as its own user) are the boundary there; see
+docs/threat-model.md.
 """
 
 from __future__ import annotations
@@ -17,7 +29,13 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from labframe.ledger import Ledger
+from labframe.ledger import GENESIS, Ledger, event_hash
+
+MAX_LEASE_S = 24 * 3600.0
+
+
+def _is_person(actor: Any) -> bool:
+    return actor == "human" or (isinstance(actor, str) and actor.startswith("human:"))
 
 
 @dataclass
@@ -49,13 +67,48 @@ class BenchState:
         self.ledger = Ledger(Path(root) / "bench" / "ledger.ndjson")
         self.approvals: dict[str, Approval] = {}
         self.stopped: dict[str, Any] | None = None
+        self.tampered: str | None = None
         self._offset = 0
+        self._head = GENESIS
+        self._seq = 0
         self.sync()
 
     def sync(self) -> None:
-        events, self._offset = self.ledger.read_from(self._offset)
+        if self.tampered:
+            return
+        path = self.ledger.path
+        if self._offset and (not path.exists() or path.stat().st_size < self._offset):
+            self.tampered = "the bench ledger was deleted or truncated while in use"
+            return
+        try:
+            events, offset = self.ledger.read_from(self._offset)
+        except (ValueError, UnicodeDecodeError) as exc:  # json.JSONDecodeError is a ValueError
+            self.tampered = f"unreadable event after byte {self._offset}: {exc}"
+            return
         for e in events:
+            problem = self._verify(e)
+            if problem:
+                self.tampered = problem
+                return
             self._apply(e)
+            self._head, self._seq = e["hash"], e["seq"] + 1
+        self._offset = offset
+
+    def _verify(self, e: Any) -> str | None:
+        if not isinstance(e, dict) or not all(k in e for k in ("seq", "ts", "type", "actor", "data", "prev", "hash")):
+            return f"malformed event at seq {self._seq}"
+        if e["seq"] != self._seq:
+            return f"event {self._seq} has seq {e['seq']}"
+        if e["prev"] != self._head:
+            return f"event {self._seq} does not link to the one before it"
+        try:
+            if event_hash(e) != e["hash"]:
+                return f"event {self._seq} was modified after it was written"
+        except (TypeError, ValueError):
+            return f"event {self._seq} can't be hashed"
+        if not isinstance(e["data"], dict):
+            return f"event {self._seq} has malformed data"
+        return None
 
     def record(self, type: str, data: dict[str, Any], actor: str, ts: float) -> dict[str, Any]:
         event = self.ledger.append(type, data, actor=actor, ts=ts)
@@ -63,19 +116,34 @@ class BenchState:
         return event
 
     def _apply(self, e: dict[str, Any]) -> None:
-        t, d = e["type"], e["data"]
+        t, d, actor = e["type"], e["data"], e["actor"]
         if t == "approval.requested":
-            self.approvals[d["id"]] = Approval.from_dict(d)
+            if d.get("id") not in self.approvals:  # an id is never reissued
+                try:
+                    a = Approval.from_dict({**d, "status": "pending", "decided_by": None, "decided_at": None, "expires_at": None})
+                    a.value = float(a.value)
+                except (TypeError, ValueError):
+                    return
+                self.approvals[a.id] = a
         elif t in ("approval.granted", "approval.denied") and d.get("id") in self.approvals:
             a = self.approvals[d["id"]]
+            if a.status != "pending" or not _is_person(actor):  # first decision wins; only people decide
+                return
             a.status = "approved" if t == "approval.granted" else "denied"
-            a.decided_by, a.decided_at, a.expires_at = d.get("decided_by"), d.get("decided_at"), d.get("expires_at")
+            a.decided_by, a.decided_at, a.expires_at = actor, d.get("decided_at"), d.get("expires_at")
+            if a.status == "approved":
+                try:
+                    a.expires_at = min(float(a.expires_at), float(a.decided_at) + MAX_LEASE_S)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    a.expires_at = None  # no valid lease
         elif t == "bench.emergency_stop":
             self.stopped = {k: d.get(k) for k in ("by", "reason", "at")}
-        elif t == "bench.reset":
+        elif t == "bench.reset" and _is_person(actor):
             self.stopped = None
 
     def lease_allows(self, instrument: str, setting: str, value: float, now: float) -> bool:
+        if self.tampered:
+            return False
         return any(
             a.status == "approved"
             and (a.instrument, a.setting) == (instrument, setting)
@@ -94,9 +162,13 @@ def decide_offline(root: str | Path, approval_id: str, by: str, approve: bool, l
     """
     import time
 
-    if not by.startswith("human"):
+    if not _is_person(by):
         raise PermissionError(f"only a person (actor 'human:<name>') can decide approvals; got {by!r}")
+    if not 0 < lease_s <= MAX_LEASE_S:
+        raise ValueError(f"lease_s must be in (0, {MAX_LEASE_S:g}]")
     state = BenchState(root)
+    if state.tampered:
+        raise ValueError(f"the bench ledger failed verification ({state.tampered}); refusing to decide on it")
     a = state.approvals.get(approval_id)
     if a is None:
         raise KeyError(f"no approval {approval_id!r}")
@@ -109,4 +181,7 @@ def decide_offline(root: str | Path, approval_id: str, by: str, approve: bool, l
     else:
         data = {**a.to_dict(), "status": "denied", "decided_by": by, "decided_at": now, "why": reason}
         state.record("approval.denied", data, actor=by, ts=now)
-    return state.approvals[approval_id].to_dict()
+    out = state.approvals[approval_id]
+    if out.status != ("approved" if approve else "denied"):
+        raise ValueError(f"approval {approval_id} was already {out.status} (decided elsewhere first)")
+    return out.to_dict()
