@@ -187,9 +187,10 @@ class ThermalStage(SimInstrument):
     def read(self) -> dict[str, float]:
         self._advance()
         t = self._temp + self.rng.gauss(0.0, self.noise_c)
-        if self._fault("stuck") is not None:
+        stuck = self._fault("stuck")
+        if stuck is not None:
             if self._stuck_value is None:
-                self._stuck_value = t
+                self._stuck_value = float(stuck.params["value_c"]) if "value_c" in stuck.params else t
             t = self._stuck_value
         else:
             self._stuck_value = None

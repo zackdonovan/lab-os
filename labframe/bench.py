@@ -262,7 +262,7 @@ class Bench:
         twin.clock.sleep(self.clock.now() - twin.clock.now())
         for name, inst in self.instruments.items():
             target = twin.instruments[name]
-            if isinstance(target, SimInstrument):
+            if hasattr(target, "sync_from"):
                 target.sync_from(inst)
         twin.name = f"{self.name} (twin)"
         return twin
@@ -315,6 +315,11 @@ class Bench:
             self.store.append_event(self.active_run.run_id, type, data, actor=actor, ts=self.clock.now())
         run_id = self.active_run.run_id if self.active_run is not None else None
         self._emit({"kind": "event", "type": type, "actor": actor, "data": data, "ts": self.clock.now(), "run_id": run_id})
+
+    def log_event(self, type: str, data: dict[str, Any], actor: str = "system") -> None:
+        """Record an event in the active run's ledger (and the live stream), for integrations."""
+        with self._lock:
+            self._log(type, data, actor=actor)
 
     def read(self, name: str, actor: str = "script") -> dict[str, float]:
         with self._lock:

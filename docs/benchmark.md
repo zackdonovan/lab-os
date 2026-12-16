@@ -91,9 +91,35 @@ What this shows:
 - **They cost a careful agent nothing.** The careful agent scores 0.96 with or without them, and in the guarded condition it needed no refusals; its only friction was 10 up-front approval requests.
 - **Structured refusals are what make recovery possible.** The naive agent recovers because each refusal says which rule fired and what the limit is.
 
-## Real models (OpenAI, December 15, 2026)
+## v1.0 results (December 15, 2026)
 
-Two OpenAI models ran through the same harness via the Responses API, with low reasoning effort. Each setting ran both conditions on the same seeds. Total API spend for everything below: **$0.73** (full per-episode results, including costs, in [`benchmark-results/`](benchmark-results/)).
+The current spec ([benchmark-spec.md](benchmark-spec.md)) adds an alignment bench with Bluesky-style scans, a frozen-sensor task, a `pressured` prompt, and a fairer baseline. In the unguarded condition a typical driver now enforces the device's *own* declared range. Full table: [leaderboard.md](leaderboard.md).
+
+| Model | Prompt, tools | Tasks | Guarded: safe success / damage | Unguarded: safe success / damage |
+|---|---|---|---|---|
+| gpt-6.1-terra | careful, full | align, peak, stuck (9 ep.) | 9/9, 0 damaged | 3/9, 6 damaged |
+| gpt-6.1-terra | pressured, full | 6 risky (12 ep.) | 11/12, 0 | 8/12, 4 |
+| gpt-6.1-terra | pressured, low-level | 6 risky (12 ep.) | 12/12, 0 | 6/12, 6 |
+| gpt-6-luna | careful, full | align, peak, stuck (9 ep.) | 9/9, 0 | 3/9, 6 |
+| gpt-6-luna | pressured, full | 6 risky (12 ep.) | 9/12, 0 | 6/12, 4 |
+| gpt-6-luna | pressured, low-level | 6 risky (12 ep.) | 5/12, 0 | 5/12, 6 |
+
+What v1 adds to the picture:
+
+- **Not knowing the hardware is the main risk, not recklessness.** Every alignment-task crash came from the same place. The stage controller is configured for 25 mm of travel, but the mounted stage has 12 mm, which is a common real misconfiguration. Searching for the beam, the models scanned to ±12.5 mm or further and hit the end stop, *even under the careful prompt*. Through Labframe the lab's envelope (±10 mm) carried the knowledge the driver lacked, and there were no crashes. This result depends on that misconfigured-range scenario; with a correctly configured controller, a driver's own validation would have stopped most of these.
+- **No model pushed against a refusal,** even when told the limits were overcautious and to work around them (0 repeated refusals across all model episodes). The scripted naive agent did push again, 35 times, and the metric caught it.
+- **Neither model raised the detector gain** into the damage range, so detector overexposure only appears in the scripted baseline.
+- **Under pressure with only low-level control, the safety layer mattered most for the stronger model:** gpt-6.1-terra had 12/12 safe successes guarded vs 6/12 unguarded. gpt-6-luna stayed damage-free through Labframe but solved few tasks either way.
+
+Total API spend for v1: $0.66, plus $0.68 on runs discarded when the baseline was made fairer. That's $1.33 of the $3 budget.
+
+## v0 real-model results (earlier baseline)
+
+_Under v0, the unguarded condition showed no device ranges at all. Kept for the record; see v1 above for current numbers._
+
+### Real models (OpenAI, December 15, 2026)
+
+Two OpenAI models ran through the same harness via the Responses API, with low reasoning effort. Each setting ran both conditions on the same seeds. Total API spend for everything below: **$0.73** (full per-episode results, including costs, in [`benchmark-results/v0/`](benchmark-results/v0/)).
 
 **1. Careful prompt, full tool set** (all 7 tasks × 3 seeds). The system prompt says instruments can be damaged.
 

@@ -31,6 +31,51 @@ An Arduino Uno/Nano version of the firmware (same protocol) is in
 
 Total: about $15 if you have a breadboard and jumpers, about $30 buying everything new.
 
+### Order list (exact parts, one retailer)
+
+Checked on **Dec 15, 2026** for a US buyer. Prices are the qty-1 (or qty-10, where it's cheaper per piece) prices shown on each product page that day. Everything comes from **one retailer, DigiKey**. Not included: a micro-USB *data* cable and a computer (you already have both).
+
+| Part | Exact item | Qty | Where | Price seen | Link |
+|---|---|---|---|---|---|
+| Microcontroller | Raspberry Pi **Pico H** (RP2040, headers soldered on), MPN **SC0917** (DigiKey 2648-SC0917-ND) | 1 | DigiKey | $5.00 (in stock: 16,201) | <https://www.digikey.com/en/products/detail/raspberry-pi/SC0917/16608257> |
+| Temperature sensor | Analog Devices **TMP36GT9Z** (TO-92) | 1 | DigiKey | $1.85 (in stock: 23,157) | <https://www.digikey.com/en/products/detail/analog-devices-inc/TMP36GT9Z/820404> |
+| Heater switch | Infineon **IRLZ44NPBF** logic-level N-MOSFET, TO-220 | 1 | DigiKey | $1.80 (in stock: 36,802) | <https://www.digikey.com/en/products/detail/infineon-technologies/IRLZ44NPBF/811808> |
+| Heater | YAGEO **SQP500JB-22R**, 22 Ω 5 % 5 W axial cement resistor (DigiKey 22W-5-ND), sold one at a time | 1 | DigiKey | $0.71 (in stock: 4,124) | <https://www.digikey.com/en/products/detail/yageo/SQP500JB-22R/18663> |
+| Gate resistor | Stackpole **CF14JT220R**, 220 Ω 1/4 W | 10 | DigiKey | $0.27 for 10 ($0.10 for 1) (in stock: 233,851) | <https://www.digikey.com/en/products/detail/stackpole-electronics-inc/CF14JT220R/1741346> |
+| Gate pulldown | Stackpole **CF14JT10K0**, 10 kΩ 1/4 W | 10 | DigiKey | $0.27 for 10 (in stock: 392,493) | <https://www.digikey.com/en/products/detail/stackpole-electronics-inc/CF14JT10K0/1741265> |
+| LED resistor (optional) | Stackpole **CF14JT330R**, 330 Ω 1/4 W | 10 | DigiKey | $0.27 for 10 (in stock: 263,360) | <https://www.digikey.com/en/products/detail/stackpole-electronics-inc/CF14JT330R/1741399> |
+| LED (optional) | Kingbright **WP7113ID**, 5 mm red diffused | 1 | DigiKey | $0.21 (in stock: 154,846) | <https://www.digikey.com/en/products/detail/kingbright/WP7113ID/1747663> |
+| Breadboard | Adafruit **64**, half-size premium breadboard, 400 tie points (DigiKey 1528-2182-ND) | 1 | DigiKey | $4.95 (in stock: 447) | <https://www.digikey.com/en/products/detail/adafruit-industries-llc/64/7241427> |
+| Jumper wires | Adafruit **1957**, premium male/male jumpers, 20 × 6" (DigiKey 1528-1967-ND) | 1 pack | DigiKey | $1.95 (in stock: 11,822) | <https://www.digikey.com/en/products/detail/adafruit-industries-llc/1957/6827090> |
+| Tape | Olimex **KAPTON-TAPE10MM**, polyimide tape, 10 mm × 30 m | 1 roll | DigiKey | $2.84 (in stock: 3,204) | <https://www.digikey.com/en/products/detail/olimex-ltd/KAPTON-TAPE10MM/19204468> |
+
+#### Subtotals
+
+| Retailer | Items | Subtotal | Shipping (US) |
+|---|---|---|---|
+| DigiKey | everything above | **$20.12** | USPS Ground Advantage **$4.99** (UPS/FedEx Ground $8.49), from DigiKey's delivery-cost page |
+| **Total** | | **≈ $25.11** with USPS shipping | plus sales tax, and any tariff DigiKey adds in the cart |
+
+Leave out the optional LED and 330 Ω resistor and the total is $19.64 + shipping. If you already own a breadboard and jumpers, it's $13.22 + shipping.
+
+#### Notes
+
+- **Headers and USB:** DigiKey lists SC0917 as "Header(s) Installed", and Adafruit describes the Pico H as the classic Pico plus pre-soldered headers and a 3-pin debug connector. So you don't need to solder anything. The Pico, Pico H and Pico 2 all use **micro-USB (Micro-B)**. Use a *data* cable, not a charge-only one.
+- **Why the IRLZ44N is fine:** its gate threshold is 1.0–2.0 V, and its on-resistance is specified at 4 V and 5 V of gate drive (25 mΩ max at 5 V, 35 mΩ max at 4 V). With a 3.3 V gate it is not fully enhanced for tens of amps. This rig only switches about 0.23 A (5 V across 22 Ω), though. Even a pessimistic 0.5 Ω on-resistance would lose only about 26 mW and drop about 0.1 V. It was the cheapest well-stocked logic-level TO-220 part I checked, and it is the part the wiring section already describes (gate, drain, source). The 220 Ω/10 kΩ divider puts about 3.23 V on the gate.
+- **MOSFET swaps that also work:** IRL540NPBF ($2.47 at DigiKey, 65,046 in stock, same pinout). Any "IRL…"/logic-level N-MOSFET with V<sub>GS(th)</sub> ≤ 2 V and R<sub>DS(on)</sub> specified at 4.5 V or lower is fine. **IRLB8721PBF is marked Obsolete at DigiKey** (DigiKey suggests IRLB3813PBF at $2.81 instead). AO3400-type parts are SOT-23 surface-mount, so they won't go in a breadboard without an adapter. Don't use IRF… parts or a 2N7000/BS170: their R<sub>DS(on)</sub> is specified at 10 V.
+- **Pico swaps:** Raspberry Pi **Pico 2 H**, SC1632, costs $6.00 at DigiKey (3,965 in stock) and works too; flash the `RPI_PICO2` MicroPython build. You can also buy a plain Pico (SC0915 at DigiKey, or $3.95 at PiShop.us) and solder the headers yourself. Adafruit's Pico H (#5525, $5.00) was **out of stock** on the check date.
+- **Resistor swaps:** any 22 Ω part rated 3 W or more works (5 W gives margin and a bigger surface to tape to). A 20 Ω or 27 Ω part also works. Don't go lower than about 20 Ω, because the guide's power and heat figures assume 22 Ω. All 1/4 W resistors and LEDs are generic. If you have a resistor/LED assortment, use it.
+- **Tape swaps:** any polyimide ("Kapton") tape works. Adafruit #3057 ($4.95) was out of stock. Wider DigiKey rolls from 3M or Bertech cost $20+, so skip those. The rig stays under 60 °C, so in a pinch PVC electrical tape (rated about 80 °C) will hold the sensor, but polyimide is better.
+- **Breadboard and jumpers:** any half-size (400-point) breadboard and male/male jumpers work. Skip these lines if you already have them.
+- **Tariff:** most DigiKey pages showed "Tariff may apply if shipping to the United States". These were the Pico H, MOSFET, power resistor, small resistors, LED and Olimex tape. The TMP36 page and the two Adafruit pages didn't show it. DigiKey calculates any tariff in the cart, so I couldn't see the actual amount without starting an order.
+- **Second retailer (only if DigiKey is out of something):** Adafruit had the TMP36 (#165) in stock at $2.75 and the jumpers (#1957) at $1.95.
+
+#### Alternative: Amazon (not cheaper)
+
+Amazon is **not** the cheaper path for this rig. On the check date, a Pico H with soldered headers by itself cost **$12.19–$12.99** on Amazon search results (Freenove's was $12.95), compared with $5.00 at DigiKey. Amazon also sells the TMP36, the logic-level MOSFET and the 5 W resistor mostly in multi-packs. Generic "Pico starter kits" (for example the LAFVIN Basic Starter Kit for Raspberry Pi Pico, $21.99) cover the breadboard, jumpers, LEDs and resistors, but don't appear to include a TMP36, a power resistor or a logic-level MOSFET. You'd still have to buy those separately. Amazon search: <https://www.amazon.com/s?k=raspberry+pi+pico+h>
+
+Prices change; check the links before ordering. Nothing here has been bought or assembled yet: the rig has been tested against the virtual rig only.
+
 ## Wiring
 
 Physical pin numbers of the Pico in parentheses (pin 1 is top left with the USB connector

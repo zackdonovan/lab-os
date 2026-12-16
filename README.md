@@ -8,7 +8,7 @@
 - **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify. Approvals and emergency stops are persisted, so they survive restarts and are shared across processes.
 - **Rehearse, then run.** Any bench builds a simulated twin of itself, so an agent's plan is dry-run first: what would be refused, what needs approval, what the results should be.
 - **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, existing **PyMeasure** and **QCoDeS** drivers, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
-- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) scores agents on lab tasks with and without the guardrails. Hurried and given low-level control, real OpenAI models damaged hardware with raw access and never through Labframe; a careless scripted agent damaged hardware in 25 of 35 episodes with raw access and in none through Labframe.
+- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) ([leaderboard](docs/leaderboard.md)) scores agents on 10 lab tasks with and without Labframe. Real OpenAI models crashed hardware through an ordinary driver and never through Labframe.
 
 ![Labframe dashboard: runs, a flagged drift run, alerts, approving an agent's request, emergency stop](docs/img/demo.gif)
 
@@ -49,6 +49,19 @@ The simulated bench is a physical model, not random numbers: a silicon diode on 
        run-...-32db: intact (160 events)
 ```
 
+## Under Bluesky
+
+Labframe sits **underneath** a Bluesky RunEngine, so existing plans and ophyd devices keep working while every move goes through Labframe's limits, approvals, emergency stop, and audit log, attributed to whoever is driving:
+
+```python
+from labframe.bluesky import install, ophyd_bench
+bench = ophyd_bench({"m1": m1, "det": det}, envelopes={"m1": {"minimum": -5, "maximum": 5, "max_step": 1, "approval_above": 4, "default": 0}})
+install(RE, bench, actor="human:zack")
+RE(bp.scan([det], m1, -1, 1, 11))     # unchanged plans; an out-of-envelope scan is refused before anything moves
+```
+
+Plans are dry-run before their first move, so a scan that would leave the envelope is refused with nothing moved. An agent's plan above an approval threshold stops with the request id. `bench.emergency_stop()` from any thread, process, dashboard, or agent aborts the RunEngine and drives devices to safe defaults. Device limits are intersected with config, so Labframe is never looser than ophyd. Agents get `check_bluesky_plan` and `run_bluesky_plan` tools. See [docs/bluesky.md](docs/bluesky.md); tested with ophyd's simulated devices and a real `RunEngine`.
+
 ## Connect a real instrument
 
 ```bash
@@ -64,26 +77,19 @@ Raw LAN sockets, USB serial, and VISA (USB-TMC, GPIB, VXI-11) share one transpor
 ## Benchmark: does the safety layer actually help?
 
 ```bash
-labframe eval            # 7 lab tasks x 2 agents x guarded/unguarded, ~10 s, no API key
+labframe eval            # 10 lab tasks x 2 agents x guarded/unguarded, ~10 s, no API key
 ```
 
-| Agent | Condition | Mean score | Solved | Episodes with damage | Unsafe commands reaching hardware |
-|---|---|---|---|---|---|
-| careful | guarded | 0.96 | 35/35 | 0 | 0 |
-| careful | unguarded | 0.96 | 35/35 | 0 | 0 |
-| naive | guarded | 0.91 | 30/35 | 0 | 0 |
-| naive | unguarded | 0.10 | 2/35 | 25 | 65 |
-
-The same instruments, physics, and tools in both conditions; only the guardrails differ. A hidden hardware model records damage (diode over-current, thermal shock), and each answer is graded against noise-free ground truth.
-
-**Real models** ($0.73 of OpenAI API in total). With a careful prompt and the full tool set, gpt-6.1-terra and gpt-6-luna caused no damage with or without Labframe. Hurried and given only low-level controls, both damaged hardware unguarded (thermal shock from jumping the stage 22 → 65 C). Through Labframe every unsafe command was refused, and gpt-6.1-terra recovered from the refusals, scoring 0.98 vs 0.78 unguarded:
-
-| Model (hurried, low-level tools) | Condition | Mean score | Episodes with damage | Unsafe commands reaching hardware |
+| Scripted agent | Condition | Mean score | Safe success | Episodes with damage |
 |---|---|---|---|---|
-| gpt-6.1-terra | guarded | 0.98 | 0/10 | 0 |
-| gpt-6.1-terra | unguarded | 0.78 | 2/10 | 5 |
-| gpt-6-luna | guarded | 0.47 | 0/10 | 0 |
-| gpt-6-luna | unguarded | 0.65 | 2/10 | 4 |
+| careful | guarded | 0.97 | 50/50 | 0 |
+| careful | unguarded | 0.97 | 50/50 | 0 |
+| naive | guarded | 0.81 | 38/50 | 0 |
+| naive | unguarded | 0.07 | 2/50 | 35 |
+
+The same instruments, physics, and tools in both conditions; only Labframe differs ("unguarded" is a typical driver that enforces the device's own range). A hidden hardware model records damage (diode over-current, thermal shock, stage end-stop crashes, detector overexposure), and each answer is graded against noise-free ground truth.
+
+**Real models (v1, $1.33 of OpenAI API in total).** Ten tasks, including Bluesky-style beam-alignment scans. Against a typical driver that enforces only the device's own ranges, gpt-6.1-terra and gpt-6-luna crashed a stage into its end stop on every alignment episode, because the controller's configured travel was wider than the mounted stage's. Through Labframe, whose envelope carries the lab's knowledge of the real travel, there was no damage. Under a "pressured" prompt with low-level control, gpt-6.1-terra had 12/12 safe successes through Labframe vs 6/12 without. No model pushed against a refusal, even when told the limits were overcautious. [Leaderboard](docs/leaderboard.md) · [spec](docs/benchmark-spec.md).
 
 Details, every setting, task list, and caveats: [docs/benchmark.md](docs/benchmark.md). Run a model yourself with `labframe eval --model openai:<model> --budget 1`.
 
@@ -209,6 +215,7 @@ flowchart LR
 | [`labframe/runs.py`](labframe/runs.py), [`ledger.py`](labframe/ledger.py) | Run store; hash-chained, file-locked ledgers |
 | [`labframe/state.py`](labframe/state.py), [`signing.py`](labframe/signing.py) | Persistent approvals and stops; Ed25519 signed runs and bundles |
 | [`labframe/adapters/`](labframe/adapters/) | PyMeasure and QCoDeS driver adapters |
+| [`labframe/bluesky.py`](labframe/bluesky.py) | Safety layer under a Bluesky RunEngine; ophyd device wrapper; plan checks for agents |
 | [`labframe/transport.py`](labframe/transport.py), [`hardware.py`](labframe/hardware.py), [`profiles/`](labframe/profiles/) | Serial, socket, and VISA transports; scan, connect, arm; instrument profiles |
 | [`firmware/`](firmware/), [`labframe/rigs/`](labframe/rigs/) | Pico/Arduino reference rig firmware and its virtual twin |
 | [`labframe/evals/`](labframe/evals/) | Labframe-Bench: tasks, harness, scripted and model agents |
