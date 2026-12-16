@@ -49,6 +49,18 @@ The simulated bench is a physical model, not random numbers: a silicon diode on 
        run-...-32db: intact (160 events)
 ```
 
+## Connect a real instrument
+
+```bash
+pip install -e ".[server,serial,visa]"
+labframe scan                         # USB serial, USB-TMC/GPIB (VISA), and --lan 192.168.1.0/24; each asked *IDN?
+labframe connect /dev/ttyACM0 -o rig.yaml    # identify, match a profile, probe read-only, write a DISARMED config, dry-run on a twin
+labframe arm rig.yaml                 # after you review the envelope
+labframe serve --config rig.yaml      # or: labframe mcp --config rig.yaml
+```
+
+Raw LAN sockets, USB serial, and VISA (USB-TMC, GPIB, VXI-11) share one transport layer with timeouts, retries with reconnect, pacing, and write read-back. A pulled cable mid-run is recorded in the ledger, drives the rest of the bench to its safe state, flags the run, and locks the instrument until a person reconnects it. Profiles cover a Pico/Arduino reference rig, Siglent and Rigol supplies, a Keithley 2400, and Keysight DMMs. Build a $15–30 first bench with [docs/hardware-rig.md](docs/hardware-rig.md); everything else is in [docs/hardware.md](docs/hardware.md).
+
 ## Benchmark: does the safety layer actually help?
 
 ```bash
@@ -197,6 +209,8 @@ flowchart LR
 | [`labframe/runs.py`](labframe/runs.py), [`ledger.py`](labframe/ledger.py) | Run store; hash-chained, file-locked ledgers |
 | [`labframe/state.py`](labframe/state.py), [`signing.py`](labframe/signing.py) | Persistent approvals and stops; Ed25519 signed runs and bundles |
 | [`labframe/adapters/`](labframe/adapters/) | PyMeasure and QCoDeS driver adapters |
+| [`labframe/transport.py`](labframe/transport.py), [`hardware.py`](labframe/hardware.py), [`profiles/`](labframe/profiles/) | Serial, socket, and VISA transports; scan, connect, arm; instrument profiles |
+| [`firmware/`](firmware/), [`labframe/rigs/`](labframe/rigs/) | Pico/Arduino reference rig firmware and its virtual twin |
 | [`labframe/evals/`](labframe/evals/) | Labframe-Bench: tasks, harness, scripted and model agents |
 | [`labframe/sim.py`](labframe/sim.py) | Simulated clock, Peltier stage, SMU + diode physics, fault injection |
 | [`labframe/protocols.py`](labframe/protocols.py) | Settle, IV curve, temperature series, closed-loop calibration |
@@ -210,7 +224,7 @@ Where it's headed, and why: [docs/vision.md](docs/vision.md). One-page summary: 
 
 ## Status
 
-Labframe is alpha ([v0.1.0](https://github.com/zackdonovan/lab-os/releases/tag/v0.1.0); `main` is heading to 0.2). The core (envelopes, interlocks, persistent approvals, signed ledgers, twins, protocols, MCP/HTTP/CLI, dashboard, benchmark) is implemented and tested on the simulated bench, on a simulated SCPI instrument via pyvisa-sim, and on PyMeasure and QCoDeS simulated/mock instruments; CI runs on Python 3.10–3.13. It has **not yet been validated on physical hardware**, and the envelope is a software safeguard: it complements, and never replaces, hardware interlocks and a lab's own safety rules.
+Labframe is alpha ([v0.1.0](https://github.com/zackdonovan/lab-os/releases/tag/v0.1.0); `main` is heading to 0.2). The core (envelopes, interlocks, persistent approvals, signed ledgers, twins, protocols, MCP/HTTP/CLI, dashboard, benchmark) is implemented and tested on the simulated bench, on a simulated SCPI instrument via pyvisa-sim, and on PyMeasure and QCoDeS simulated/mock instruments; CI runs on Python 3.10–3.13. The hardware path (transports, scan/connect/arm, fault handling, Pico firmware) is tested against fake and simulated devices at the socket, serial, and VISA level, but **has not yet run on a physical instrument**, and the envelope is a software safeguard: it complements, and never replaces, hardware interlocks and a lab's own safety rules.
 
 ### The earlier prototype
 

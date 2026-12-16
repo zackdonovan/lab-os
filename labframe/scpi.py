@@ -72,6 +72,10 @@ def _resolve_backend(backend: str | None) -> str | None:
     return os.path.abspath(path) + "@sim"
 
 
+class WriteNotConfirmed(OSError):
+    """The device's read-back doesn't match what was written."""
+
+
 class ScpiInstrument(Instrument):
     """Any SCPI instrument reachable through pyvisa, described by its commands."""
 
@@ -89,6 +93,13 @@ class ScpiInstrument(Instrument):
         write_termination: str | None = None,
         read_termination: str | None = None,
         description: str = "",
+        baudrate: int | None = None,
+        retries: int = 2,
+        min_interval_s: float = 0.0,
+        open_delay_s: float = 0.0,
+        init: list[str] | None = None,
+        transport: Any = None,
+        verify_writes: bool = True,
     ):
         super().__init__(name)
         self.resource_name = resource
@@ -109,8 +120,14 @@ class ScpiInstrument(Instrument):
         self._channels = [
             Channel(c, spec.get("unit", ""), spec.get("description", "")) for c, spec in self._channel_specs.items()
         ]
-        self._rm: Any = None
-        self._inst: Any = None
+        self.baudrate = baudrate
+        self.retries = retries
+        self.min_interval_s = min_interval_s
+        self.open_delay_s = open_delay_s
+        self.init_commands = list(init or [])
+        self.verify_writes = verify_writes
+        self._transport: Any = transport
+        self._initialized = False
         self._synced = False
         self._lock = threading.RLock()
 
@@ -125,72 +142,90 @@ class ScpiInstrument(Instrument):
         for sname, spec in settings.items():
             if not isinstance(spec, dict) or not spec.get("write"):
                 raise ValueError(f"{self.name}: setting {sname!r} needs a 'write' command (e.g. ':SOUR:VOLT {{value}}')")
-            if "{value" not in spec["write"]:
-                raise ValueError(f"{self.name}: setting {sname!r} write command must contain '{{value}}'")
-            unknown = set(spec) - set(_SETTING_FIELDS) - {"write", "query", "scale"}
+            if isinstance(spec["write"], dict):  # discrete: {0: "OUTP OFF", 1: "OUTP ON"}
+                spec["write"] = {float(k): v for k, v in spec["write"].items()}
+            elif "{value" not in spec["write"]:
+                raise ValueError(f"{self.name}: setting {sname!r} write command must contain '{{value}}' (or be a value->command map)")
+            unknown = set(spec) - set(_SETTING_FIELDS) - {"write", "query", "scale", "tolerance"}
             if unknown:
                 raise ValueError(f"{self.name}: setting {sname!r} has unknown keys {sorted(unknown)}")
         return {k: dict(v) for k, v in settings.items()}
 
     # --- connection -------------------------------------------------------------------
-    def _open(self) -> Any:
-        if self._inst is not None:
-            return self._inst
-        try:
-            import pyvisa
-        except ImportError as exc:
-            raise ImportError(f"{self.name}: ScpiInstrument needs pyvisa; {_INSTALL_HINT}") from exc
-        backend = _resolve_backend(self.backend)
-        if backend and backend.endswith("@sim"):
+    @property
+    def transport(self) -> Any:
+        """The link to the device (TCP socket, serial port, or VISA), built on first use."""
+        if self._transport is None:
+            from labframe.transport import TransportError, open_transport
+
+            backend = _resolve_backend(self.backend)
+            if backend and backend.endswith("@sim"):
+                try:
+                    import pyvisa_sim  # noqa: F401
+                except ImportError as exc:
+                    raise ImportError(f"{self.name}: backend {self.backend!r} needs pyvisa-sim; {_INSTALL_HINT}") from exc
+            opts: dict[str, Any] = {"timeout_s": self.timeout_ms / 1000, "retries": self.retries, "min_interval_s": self.min_interval_s}
+            if self.write_termination is not None:
+                opts["write_termination"] = self.write_termination
+            if self.read_termination is not None:
+                opts["read_termination"] = self.read_termination
             try:
-                import pyvisa_sim  # noqa: F401
-            except ImportError as exc:
-                raise ImportError(f"{self.name}: backend {self.backend!r} needs pyvisa-sim; {_INSTALL_HINT}") from exc
-        try:
-            rm = pyvisa.ResourceManager(backend) if backend else pyvisa.ResourceManager()
-            inst = rm.open_resource(self.resource_name)
-        except Exception as exc:
-            raise ConnectionError(
-                f"{self.name}: could not open VISA resource {self.resource_name!r}"
-                f"{f' with backend {self.backend!r}' if self.backend else ''}: {exc}"
-            ) from exc
-        inst.timeout = self.timeout_ms
-        if self.write_termination is not None:
-            inst.write_termination = self.write_termination
-        if self.read_termination is not None:
-            inst.read_termination = self.read_termination
-        self._rm, self._inst = rm, inst
-        return inst
+                t = open_transport(self.resource_name, backend=backend, baudrate=self.baudrate, **opts)
+            except TransportError as exc:
+                raise ConnectionError(f"{self.name}: {exc}") from exc
+            if hasattr(t, "open_delay_s"):
+                t.open_delay_s = self.open_delay_s
+            self._transport = t
+        return self._transport
+
+    def _ensure_init(self) -> None:
+        if not self._initialized:
+            self._initialized = True  # set first: init commands go through write(), which calls this
+            try:
+                for cmd in self.init_commands:
+                    self.transport.write(cmd)
+            except Exception:
+                self._initialized = False
+                raise
 
     def query(self, command: str) -> str:
         """Send a raw query and return the stripped response."""
+        from labframe.transport import TransportError
+
         with self._lock:
-            inst = self._open()
             try:
-                return str(inst.query(command)).strip()
-            except Exception as exc:
-                raise OSError(f"{self.name}: query {command!r} failed: {exc}") from exc
+                self._ensure_init()
+                return self.transport.query(command)
+            except TransportError as exc:
+                self._initialized = False  # re-send init after a reconnect
+                raise type(exc)(f"{self.name}: {exc}") from exc
 
     def write(self, command: str) -> None:
         """Send a raw command."""
+        from labframe.transport import TransportError
+
         with self._lock:
-            inst = self._open()
             try:
-                inst.write(command)
-            except Exception as exc:
-                raise OSError(f"{self.name}: write {command!r} failed: {exc}") from exc
+                self._ensure_init()
+                self.transport.write(command)
+            except TransportError as exc:
+                self._initialized = False
+                self._synced = False  # we no longer know what the device is set to
+                raise type(exc)(f"{self.name}: {exc}") from exc
+
+    def reconnect(self) -> None:
+        with self._lock:
+            self.transport.reconnect()
+            self._initialized = False
+            self._synced = False
+            self._values.clear()
 
     def close(self) -> None:
         with self._lock:
-            inst, rm = self._inst, self._rm
-            self._inst = self._rm = None
+            if self._transport is not None:
+                self._transport.close()
+            self._initialized = False
             self._synced = False
-            for obj in (inst, rm):
-                if obj is not None:
-                    try:
-                        obj.close()
-                    except Exception:
-                        pass
 
     # --- Instrument interface ---------------------------------------------------
     @property
@@ -225,8 +260,29 @@ class ScpiInstrument(Instrument):
         if spec is None:
             raise KeyError(f"{self.name} has no setting {setting!r} (settings: {', '.join(self._setting_specs) or 'none'})")
         device_value = float(value) / float(spec.get("scale", 1.0))
+        write = spec["write"]
+        if isinstance(write, dict):
+            if float(value) not in write:
+                raise ValueError(f"{self.name}.{setting}: {value} is not one of {sorted(write)}")
+            command = write[float(value)]
+        else:
+            command = write.format(value=device_value)
         with self._lock:
-            self.write(spec["write"].format(value=device_value))
+            self.write(command)
+            if self.verify_writes and spec.get("query"):
+                # SCPI writes are unacknowledged: read back, so a dropped command, a device-side clamp,
+                # or a half-dead link can't leave us believing a setting that isn't there.
+                raw = self.query(spec["query"])
+                try:
+                    actual = parse_number(raw) * float(spec.get("scale", 1.0))
+                except ValueError:
+                    actual = float("nan")
+                tol = float(spec.get("tolerance", max(1e-6, 0.005 * abs(float(value)), 1e-3 * abs(float(spec.get("maximum") or 0)))))
+                if not abs(actual - float(value)) <= tol:
+                    self._synced = False
+                    raise WriteNotConfirmed(f"{self.name}.{setting}: wrote {value}, device reports {raw!r}")
+                self._values[setting] = actual
+                return
             self._values[setting] = float(value)
 
     def current_settings(self) -> dict[str, float]:
