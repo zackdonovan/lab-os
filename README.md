@@ -49,6 +49,19 @@ The simulated bench is a physical model, not random numbers: a silicon diode on 
        run-...-32db: intact (160 events)
 ```
 
+## Under Bluesky
+
+Labframe sits **underneath** a Bluesky RunEngine, so existing plans and ophyd devices keep working while every move goes through Labframe's limits, approvals, emergency stop, and audit log, attributed to whoever is driving:
+
+```python
+from labframe.bluesky import install, ophyd_bench
+bench = ophyd_bench({"m1": m1, "det": det}, envelopes={"m1": {"minimum": -5, "maximum": 5, "max_step": 1, "approval_above": 4, "default": 0}})
+install(RE, bench, actor="human:zack")
+RE(bp.scan([det], m1, -1, 1, 11))     # unchanged plans; an out-of-envelope scan is refused before anything moves
+```
+
+Plans are dry-run before their first move, so a scan that would leave the envelope is refused with nothing moved. An agent's plan above an approval threshold stops with the request id. `bench.emergency_stop()` from any thread, process, dashboard, or agent aborts the RunEngine and drives devices to safe defaults. Device limits are intersected with config, so Labframe is never looser than ophyd. Agents get `check_bluesky_plan` and `run_bluesky_plan` tools. See [docs/bluesky.md](docs/bluesky.md); tested with ophyd's simulated devices and a real `RunEngine`.
+
 ## Connect a real instrument
 
 ```bash
@@ -209,6 +222,7 @@ flowchart LR
 | [`labframe/runs.py`](labframe/runs.py), [`ledger.py`](labframe/ledger.py) | Run store; hash-chained, file-locked ledgers |
 | [`labframe/state.py`](labframe/state.py), [`signing.py`](labframe/signing.py) | Persistent approvals and stops; Ed25519 signed runs and bundles |
 | [`labframe/adapters/`](labframe/adapters/) | PyMeasure and QCoDeS driver adapters |
+| [`labframe/bluesky.py`](labframe/bluesky.py) | Safety layer under a Bluesky RunEngine; ophyd device wrapper; plan checks for agents |
 | [`labframe/transport.py`](labframe/transport.py), [`hardware.py`](labframe/hardware.py), [`profiles/`](labframe/profiles/) | Serial, socket, and VISA transports; scan, connect, arm; instrument profiles |
 | [`firmware/`](firmware/), [`labframe/rigs/`](labframe/rigs/) | Pico/Arduino reference rig firmware and its virtual twin |
 | [`labframe/evals/`](labframe/evals/) | Labframe-Bench: tasks, harness, scripted and model agents |

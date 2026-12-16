@@ -1,0 +1,182 @@
+# Add Labframe under an existing Bluesky setup
+
+[Bluesky](https://blueskyproject.io) and [ophyd](https://blueskyproject.io/ophyd/) are the
+standard way to orchestrate instruments at synchrotrons and in many labs. Labframe doesn't
+replace them. It sits **underneath** the RunEngine as a safety, permission, and audit layer:
+your plans and devices keep working, and every move a plan makes goes through Labframe's
+limits, approvals, and emergency stop, and is recorded under the name of whoever is
+driving, a person or an agent.
+
+```bash
+pip install "labframe[bluesky]"
+python examples/bluesky_quickstart.py      # simulated ophyd devices, no hardware
+```
+
+## What it adds
+
+| | |
+|---|---|
+| **Limits on every `set`** | Each settable device gets an envelope: minimum/maximum, maximum step per move, rate limit. The effective range is the config's intersected with the device's own `limits` / `low_limit_travel` / `high_limit_travel`, re-read on every check, so it is never looser than the device. Interlocks across instruments apply too. |
+| **Refused before anything moves** | Each plan is dry-run before its first message: if any step would leave the envelope (range, or a jump bigger than the max step from where the previous step left it), the plan is refused at its first motion message. The refusal is thrown into the plan, so its own cleanup runs and the RunEngine records `exit_status='fail'`. |
+| **Approvals with leases** | Values above a setting's `approval_above` wait for a person when an agent drives. The plan stops with `ApprovalRequired` and the request id; a person approves (`labframe approve <id>`, the dashboard, or `bench.approve(id, by="human:...")`), which grants a time-limited lease, and the rerun goes through. |
+| **Emergency stop wired to the RunEngine** | `bench.emergency_stop()` from anywhere (another thread, the dashboard, an agent's `emergency_stop` tool, or another process sharing the store) calls `RE.abort()` while every device is driven to its safe default. The bench refuses all moves until a person resets it. |
+| **Hash-chained audit of every set, by who** | One Labframe run per `RE(...)` call: the plan and its arguments, the dry-run result, every `action.set` / `action.refused` / `approval.*`, the start/descriptor/event/stop documents, attributed to the actor (`human:zack`, `agent:claude`). `labframe verify` proves the ledger wasn't edited; runs can be signed. The start document carries `labframe_run_id` and `labframe_actor`, so your databroker record links to it. |
+| **Agents submit plans, checked first** | `list_bluesky_plans`, `check_bluesky_plan` (dry run: every position, number of points, violations, approvals needed), and `run_bluesky_plan` join Labframe's tool surface, served over MCP, HTTP, or Python. |
+
+## Quickstart
+
+```python
+from bluesky import RunEngine
+import bluesky.plans as bp
+from labframe.bluesky import install, ophyd_bench
+
+bench = ophyd_bench({"m1": m1, "det": det}, store=".labframe",          # your ophyd devices
+                    envelopes={"m1": {"minimum": -5, "maximum": 5, "max_step": 1,
+                                      "approval_above": 4, "default": 0}})
+RE = RunEngine({})                                                       # your RunEngine
+install(RE, bench, actor="human:zack")                                   # Labframe under it
+RE(bp.scan([det], m1, -1, 1, 11))                                        # plans as usual
+```
+
+Then `labframe runs --store .labframe`, `labframe ledger <run> --type action.`, and
+`labframe verify all` work as for any Labframe run, and `labframe approve <id> --store .labframe`
+grants a pending request. Approvals and emergency stops live in the store, so a dashboard
+(`labframe serve --store .labframe`, ideally with `--config` describing the same devices)
+reaches this RunEngine too: its emergency stop is noticed within `poll_s` (0.5 s by default)
+during a plan, aborts it, and drives this process's devices to their defaults.
+
+Details:
+
+- **Devices on the bench.** `ophyd_bench` wraps each device as an `OphydInstrument`:
+  channels are the numeric keys of `describe()` (what `read()` returns), and the device
+  itself is the setting (`position` for a positioner, `value` for a signal). For more
+  settings per device, or devices built from config, use the driver directly:
+
+  ```yaml
+  instruments:
+    m1:
+      driver: labframe.bluesky:OphydInstrument
+      options:
+        device_class: "ophyd:EpicsMotor"
+        device_kwargs: {prefix: "XF:31ID-ES{Mtr:1}", name: m1}
+        settings:
+          position: {minimum: -5, maximum: 5, max_step: 1, approval_above: 4, default: 0}
+          velocity: {component: velocity, minimum: 0.1, maximum: 2}
+  ```
+
+  `device: "mymodule:m1"` uses an existing object instead. On a plain Bench, `apply`
+  waits for the move (`set(value).wait(timeout)`); an exception or timeout becomes an
+  instrument fault, which drives the rest of the bench to its safe state.
+- **Raw or guarded devices.** Plans can use your devices as they are: a `set` aimed at a
+  device the bench wraps is rerouted through it. `guard(m1, bench)` gives an explicit
+  ophyd-compatible proxy (`set`, `move`, and `put` checked; reads pass through) for use
+  outside a RunEngine too. A `set` to a device the bench doesn't know is refused
+  (`install(..., unguarded="allow")` lets it through and logs it). Flyer motion
+  (`kickoff`, `prepare`) is refused, since it can't be checked step by step.
+- **Who is driving.** `install(..., actor=...)` names who drives the RunEngine. To attribute
+  one plan to someone else (an agent):
+
+  ```python
+  safety = install(RE, bench, actor="human:zack")
+  with safety.acting_as("agent:claude"):
+      RE(bp.scan([det], m1, 0, 4.5, 10))   # ApprovalRequired: needs a person (request apr-...)
+  ```
+
+  Bench approval policy applies by actor: by default `agent:*` actors are gated by
+  `approval_above`, people are not.
+- **Dry runs without a RunEngine.** `check_plan(bench, bp.scan([det], m1, -1, 1, 11), actor="agent:claude")`
+  returns the positions, points, violations, and approvals needed, and moves nothing. The
+  plan you pass is re-created from its generator function and arguments, not consumed.
+
+## How agents use it
+
+Add the plan tools to the same dispatcher that serves the bench's other tools, and serve it
+over MCP:
+
+```python
+# beamline_mcp.py; register with: claude mcp add beamline -- python beamline_mcp.py
+from labframe.agent.mcp_server import McpServer
+from labframe.agent.tools import ToolDispatcher
+from labframe.bluesky import bluesky_tools, install
+
+install(RE, bench, actor="human:zack")              # RE, bench, m1, det as above
+dispatcher = ToolDispatcher(bench)
+bluesky_tools(dispatcher, RE, {"m1": m1, "det": det})   # plans: default count/scan/rel_scan/list_scan/grid_scan/rel_grid_scan
+McpServer(dispatcher, actor="agent:claude").serve()
+```
+
+The agent then calls, for example:
+
+```
+list_bluesky_plans()                               -> plans, devices, envelopes, current positions
+check_bluesky_plan(plan="scan", detectors=["det"], args=["m1", -1, 6], kwargs={"num": 8})
+   -> ok: false, points: 8, positions: {m1: [-1, 0, 1, ...]}, violations: [m1.position=6 exceeds the maximum 5]
+run_bluesky_plan(plan="scan", detectors=["det"], args=["m1", -1, 4.5], kwargs={"num": 12}, reason="map the peak")
+   -> approval_required (request apr-3f1a2c): a person approves, the agent retries
+```
+
+`run_bluesky_plan` checks the plan first and refuses it before anything moves if any step
+would be refused or the plan can't be checked in full; a plan an agent submits must be
+re-creatable for the dry run (the tools always are). The run, every move, and every
+refusal are recorded under the agent's name. The agent keeps Labframe's other tools
+(`describe_instrument`, `emergency_stop`, `get_alerts`, `verify_run`, ...). Bluesky's
+console output is sent to stderr while the tool runs, so it can't corrupt the MCP stdio
+channel.
+
+## How it hooks into the RunEngine
+
+All through public bluesky 1.16 extension points:
+
+| Hook | Used for |
+|---|---|
+| `RE.preprocessors[0]` (innermost) | sees the raw plan before it starts: opens the Labframe run, dry-runs a re-created copy, refuses or requests approval at the first motion message, reroutes sets on raw bench devices, stamps the start document |
+| `RE.msg_hook` (chained) | backstop: refuses a `set` on an unguarded device that didn't pass through Labframe (e.g. one added by a preprocessor outside it) |
+| `RE.subscribe` | start/descriptor/event/stop documents into the run ledger (events also into the run's telemetry) |
+| `RE.state_hook` (chained) | ends the Labframe run when the RunEngine returns to idle: success -> completed (or flagged if alerts fired), fail -> failed, abort -> aborted |
+| `RE.abort()` | on an emergency stop, from a helper thread (never inline, so it can't deadlock with the bench or the RunEngine's loop) |
+
+Accepted moves don't block the RunEngine: `GuardedDevice.set` runs the bench's checks,
+starts the move, and hands the device's status back for the RunEngine to wait on, so a
+pause, abort, or emergency stop can land mid-move.
+
+## What this does not cover
+
+Labframe is an **additional software layer**, not a safety system of record. EPICS-level
+limits and interlocks, motor controller limit switches, the equipment and personnel
+protection systems (EPS/PSS), and hardware interlocks remain authoritative and must stay in
+place. Labframe adds limits tighter than or equal to the device's, a person in the loop for
+risky regions, a software emergency stop, and an audit trail, for operators (especially AI
+agents) you don't want to trust with raw device access. Labframe's actor names are
+attribution, not authentication: put the agent behind the tool surface (MCP/HTTP), not in a
+Python session that holds the raw devices.
+
+## Limitations
+
+- **Python can't sandbox Python.** A guard can't stop code that holds the raw ophyd object,
+  its sub-components (`m1.user_setpoint.put(...)`), or an EPICS client from writing directly.
+  Give untrusted operators the tools, not the objects.
+- **The dry run executes the plan's Python with fake responses** (reads and triggers return
+  zeros; statuses are done at once). Plans that adapt to their readings are checked along that
+  nominal path only; every live step is still checked. A plan that acts outside messages
+  (direct device calls, file writes) would do so during the dry run as well; turn it off with
+  `install(..., lookahead=False)` (then agents' plans are refused unless
+  `require_lookahead=False`). Plans using `input`, `wait_for`, or flyer messages can't be
+  checked in full.
+- **Only `set` messages are checked.** `stage()` writing a device's `stage_sigs`, `configure`,
+  and other writes don't go through the bench; keep risky values out of `stage_sigs` or model
+  them as bench settings.
+- **Numeric settings only.** Envelopes compare numbers; a `set` with a string or enum value is
+  refused by the bench.
+- **Interlocks and rate limits** depend on live readings and timing, so they are checked at
+  each step as it runs, not in the dry run.
+- **Twins.** A bench built from config can name a `twin:` for an `OphydInstrument` (e.g.
+  `ophyd.sim:SynAxis`), but the twin starts from the twin device's state rather than a copy
+  of the real one. The plan dry run is the rehearsal for Bluesky plans.
+- **One RunEngine per bench, one Labframe run at a time.** If a Labframe run is already active
+  (an agent's `start_run`), plans log into it instead of opening their own.
+- **Async status failures** (a move that fails after it started) fail the plan through the
+  RunEngine, as usual, but are not recorded as bench instrument faults.
+- `RE(...)` from a thread other than the main thread needs `RunEngine(context_managers=[])`
+  (bluesky's Ctrl-C handler only installs on the main thread).
+- Tested with bluesky 1.16 and ophyd 1.11 (`ophyd.sim` devices). ophyd-async devices are not
+  wrapped by `OphydInstrument` yet.
