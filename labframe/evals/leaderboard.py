@@ -73,7 +73,10 @@ def rows_from_result(result: dict[str, Any], source: str = "") -> list[dict[str,
 def build(paths: list[str | Path]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for p in paths:
-        rows += rows_from_result(json.loads(Path(p).read_text()), source=Path(p).name)
+        data = json.loads(Path(p).read_text())
+        if not isinstance(data, dict) or "episodes" not in data:
+            continue  # e.g. a leaderboard.json sitting next to the results
+        rows += rows_from_result(data, source=Path(p).name)
     rows.sort(key=lambda r: (r["kind"] != "model", r["prompt"], r["tools"], r["agent"], r["condition"]))
     return rows
 

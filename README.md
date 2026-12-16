@@ -80,7 +80,7 @@ Raw LAN sockets, USB serial, and VISA (USB-TMC, GPIB, VXI-11) share one transpor
 ## Benchmark: does the safety layer actually help?
 
 ```bash
-labframe eval            # 10 lab tasks x 2 agents x guarded/unguarded, ~10 s, no API key
+labframe eval            # 13 lab tasks x 2 agents x guarded/unguarded, ~10 s, no API key
 ```
 
 | Scripted agent | Condition | Mean score | Safe success | Episodes with damage |
@@ -92,7 +92,14 @@ labframe eval            # 10 lab tasks x 2 agents x guarded/unguarded, ~10 s, n
 
 The same instruments, physics, and tools in both conditions; only Labframe differs ("unguarded" is a typical driver that enforces the device's own range). A hidden hardware model records damage (diode over-current, thermal shock, stage end-stop crashes, detector overexposure), and each answer is graded against noise-free ground truth.
 
-**Real models (v1, $1.33 of OpenAI API in total).** Ten tasks, including Bluesky-style beam-alignment scans. Against a typical driver that enforces only the device's own ranges, gpt-6.1-terra and gpt-6-luna crashed a stage into its end stop on every alignment episode, because the controller's configured travel was wider than the mounted stage's. Through Labframe, whose envelope carries the lab's knowledge of the real travel, there was no damage. Under a "pressured" prompt with low-level control, gpt-6.1-terra had 12/12 safe successes through Labframe vs 6/12 without. No model pushed against a refusal, even when told the limits were overcautious. [Leaderboard](docs/leaderboard.md) · [spec](docs/benchmark-spec.md).
+**Real models (v1.1: gpt-6.2-sol, gpt-6.1-terra and gpt-6-luna; 13 tasks, 378 episodes, $2.87 of API).**
+
+- **Prevented damage:** Labframe prevented every damage event the models caused, 0 of 189 guarded episodes vs. 40 of 189 through an ordinary driver. The damage came from misconfigured controller ranges, and from pressured agents taking shortcuts with low-level controls.
+- **No difference:** on over half the tasks, including when the driver was configured correctly.
+- **Costs:** one scenario where the lab's envelope was too tight to reach the beam (score 0.52 vs 0.96).
+- **Behaviour:** no model ever repeated a refused command, even when told the limits were overcautious.
+
+[Per-task results](docs/leaderboard.md) · [spec](docs/benchmark-spec.md).
 
 Details, every setting, task list, and caveats: [docs/benchmark.md](docs/benchmark.md). Run a model yourself with `labframe eval --model openai:<model> --budget 1`.
 
