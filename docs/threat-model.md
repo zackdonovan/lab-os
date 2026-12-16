@@ -1,6 +1,6 @@
 # Labframe threat model
 
-Labframe sits between agents (and scripts) and lab instruments. This document says what it protects, from whom, what it guarantees, what it explicitly does not, and what a red-team pass found and fixed. Every finding has a test in [`tests/test_redteam.py`](https://github.com/zackdonovan/lab-os/blob/main/tests/test_redteam.py).
+Labframe sits between agents (and scripts) and lab instruments. This document says what it protects, from whom, what it guarantees, what it explicitly does not, and what a red-team pass found and fixed. The first pass is covered by `tests/test_redteam.py`. The follow-up review also exercises the protocol and persistence suites.
 
 Labframe is a **software** safeguard. It complements, and never replaces, hardware interlocks, current limits, and a lab's own safety rules.
 
@@ -43,7 +43,7 @@ Remote surfaces never trust self-declared identity. A request is a **person** on
 - Run ids and table names are single path components: no reading or writing outside the store's run folders.
 - Bad input returns a structured error, never an HTTP 500 or an MCP crash.
 - Everything it does is recorded in a hash-chained ledger under its agent name: the active run's ledger, or `<store>/bench/activity.ndjson` if no run is open.
-- Long tool calls (waits, protocols) run on their own thread pool, so they can't delay the emergency stop, resets, or approvals.
+- Long tool calls use a separate thread pool to keep workers available for stops, resets and approvals. See the lock and driver limits below.
 - Approval requests are capped (25 pending), so an agent can't bury a person in them.
 
 **Against a web page in the operator's browser:** state-changing requests with a foreign `Origin` (or `Origin: null`, or `Sec-Fetch-Site: cross-site`) are refused, as are requests whose `Host` isn't an allowed name (DNS rebinding). The dashboard escapes every value it renders and is served with a Content-Security-Policy that only allows its own inline script, so an agent-written string can't run in the operator's browser and steal the operator token.
@@ -114,3 +114,24 @@ Also verified, no change needed: concurrent `set` calls in one process are seria
 - **Interlocks are one-sided.** An interlock blocks values above `above`; if a setting's minimum is negative, values below it aren't interlocked.
 - **A crash mid-append** can leave a partial last line in the state ledger, which then fails verification and refuses changes until a person repairs the file (fail closed, by design).
 - **Large files.** Telemetry and ledgers are read whole by some endpoints; a very long run can make them slow.
+
+## Independent review of the PR stack
+
+A second review exercised the following failures. The regression tests run without physical equipment or model calls.
+
+| Failure | Current behavior | Tests |
+|---|---|---|
+| A disarmed bench wrote safe defaults after a stop or fault, and a quoted YAML `"false"` enabled writes | Disarmed benches latch stops without applying defaults. The arming flag must be a boolean. Profile initialization may still configure a device during a read. | `test_disarmed_stop_and_fault_never_write`, `test_quoted_false_does_not_arm` |
+| The CLI silently selected a different store from the config | A configured bench uses the config's ledger unless explicitly overridden with `--store`. Use one dedicated store per setup. | `test_cli_uses_configured_stop_ledger` |
+| A torn final record was ignored, and storage errors could block the stop itself | State readers serialize replay and check for partial tails. A stop latches locally first and still notifies subscribers and attempts defaults if storage fails. | `test_torn_ledger_blocks_moves_but_not_local_stop`, `test_full_disk_still_aborts_and_drives_defaults`, `test_tool_stop_during_run_survives_logging_failure` |
+| A remote stop during a slow interlock read could be missed | Recheck the shared stop, ledger and lease time after I/O. | `test_stop_during_slow_interlock_wins` |
+| A valid output bit could energize an unsafe or unapproved setpoint | SCPI output enable reads back other setpoints, checks their ranges and interlocks and requires any applicable lease. The Siglent profile verifies the output status bit. | `test_output_enable_checks_live_setpoints_and_approval`, `test_siglent_pacing_quirk_is_handled_by_the_profile_and_fails_without_it` |
+| A stalled motor blocked the plan, or a motor that stopped short returned success | Guarded moves have deadlines. Positioner readback must agree with the target before success. Failed plan prechecks leave a refusal record. | `test_external_stop_during_plan_is_detected_before_next_point`, `test_a_guarded_move_that_never_finishes_is_stopped_failed_and_faulted`, `test_bluesky_agent_tools` |
+| Signed records accepted appended events or changed measurement files, and a bundle could return success with an untrusted key | Require the exact signed event count and head. New signatures bind run metadata, telemetry, CSVs and other run files by SHA-256, apart from locks and the signature itself. Enforce supplied trusted keys. | `test_signature_binds_exact_ledger_and_data_files`, `test_bundle_round_trip_and_trust` |
+| Oversized JSON integers caused HTTP errors, and protected reads could allow anonymous access | Reject nonrepresentable numbers during validation and require credentials when read protection is on. | `test_huge_json_number_is_a_tool_error`, `test_protected_reads_require_credentials_without_agent_token` |
+
+**Operational limits.** A stop result with `persisted: false` is local only. Stop other controllers independently and inspect the store before restart. A stopped bench blocks further requests even if a default failed. Check individual `applied` entries for errors and verify the physical state independently. If a driver blocks inside a synchronous call, it can delay the bench lock, stop or logging. A software deadline cannot interrupt an arbitrary blocking driver.
+
+Use a single process to own a device. Shared files propagate decisions, but an external stop and a device write do not form an atomic transaction. A stop may race a command already in flight. POSIX file locks serialize cooperating ledger writers. Avoid multi-process writes on systems without those locks. Keep hardware interlocks independent.
+
+Legacy signatures protect selected metadata and the ledger only. Look for `files_signed: true` before relying on measurement files. Obtain the trusted public key through a separate channel.

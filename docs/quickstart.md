@@ -1,13 +1,15 @@
 # Quickstart (about a minute)
 
-You need Python 3.10+ and git. No hardware, no API key.
+Use Python 3.10+ and Git. The commands below use a POSIX shell and the draft branch while the PR stack is in review. No equipment or API key is needed.
 
 ```bash
-git clone https://github.com/zackdonovan/lab-os.git && cd lab-os
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -e ".[server]"                            # ~15 s
+git clone --depth 1 --branch labframe-realism https://github.com/zackdonovan/lab-os.git
+cd lab-os
+python3 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+python -m pip install -e ".[server]"                            # ~15 s
 labframe demo                                         # ~1 s
-labframe serve                                        # http://127.0.0.1:8000
+labframe verify all
+labframe serve                                        # open the printed operator link
 ```
 
 `labframe demo` runs an agent through the safety layer on a simulated bench: a silicon diode on a Peltier stage, physically modeled. The agent:
@@ -18,7 +20,7 @@ labframe serve                                        # http://127.0.0.1:8000
 - measures the diode's temperature coefficient (≈ −2.1 mV/K) and reproduces the run;
 - catches a drift fault from a live alert.
 
-Every run's ledger is verified at the end. `labframe serve` opens the dashboard on those runs: ledgers, plots, live readings, approvals, and the emergency stop.
+Expect three intact run ledgers, including a deliberately flagged run. Keep the operator link private. `labframe serve` serves a dashboard for those runs: ledgers, plots, live readings, approvals, and the emergency stop.
 
 ## Next steps
 
