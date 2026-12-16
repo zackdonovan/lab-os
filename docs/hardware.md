@@ -67,7 +67,7 @@ labframe run <protocol> --config rig.yaml
 | Write silently dropped or clamped by the device | Reads the value back after every write that has a query; a mismatch is a fault |
 | Cable pulled or device powered off mid-run | After retries: records `instrument.fault` in the run ledger, drives every other instrument to its safe default, flags the run, and refuses the dead instrument until a person reconnects it. Agents get a structured `instrument_fault` error |
 | Agent idle for a long time | A background heartbeat keeps reading the instrument, so alerts keep firing, device watchdogs stay fed, and a dead link is noticed within seconds |
-| Reconnecting | A person calls `POST /api/instruments/<name>/reconnect` (or `Bench.reconnect`). Start-up commands are re-sent and settings re-read before the instrument is trusted again |
+| Reconnecting | A person calls `POST /api/instruments/<name>/reconnect` with the operator token, or uses the dashboard's operator link (or calls `Bench.reconnect` in-process). Start-up commands are re-sent and settings re-read before the instrument is trusted again |
 
 Labframe is a software layer. Keep the instrument's own limits (current limit, OVP/OCP), device-side watchdogs (the Pico rig has one), and your lab's interlocks.
 

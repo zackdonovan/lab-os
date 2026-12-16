@@ -1,6 +1,6 @@
 # Labframe threat model
 
-Labframe sits between agents (and scripts) and lab instruments. This document says what it protects, from whom, what it guarantees, what it explicitly does not, and what a red-team pass found and fixed. Every finding has a test in [`tests/test_redteam.py`](../tests/test_redteam.py).
+Labframe sits between agents (and scripts) and lab instruments. This document says what it protects, from whom, what it guarantees, what it explicitly does not, and what a red-team pass found and fixed. Every finding has a test in [`tests/test_redteam.py`](https://github.com/zackdonovan/lab-os/blob/main/tests/test_redteam.py).
 
 Labframe is a **software** safeguard. It complements, and never replaces, hardware interlocks, current limits, and a lab's own safety rules.
 

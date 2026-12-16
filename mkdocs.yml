@@ -1,0 +1,41 @@
+site_name: Labframe
+site_description: A safety and permission layer between AI agents and lab instruments, with a benchmark that measures it.
+repo_url: https://github.com/zackdonovan/lab-os
+edit_uri: ""
+docs_dir: docs
+theme:
+  name: material
+  features: [navigation.sections, content.code.copy]
+  palette:
+    - scheme: slate
+      primary: black
+markdown_extensions:
+  - tables
+  - admonition
+  - toc:
+      permalink: true
+validation:
+  omitted_files: warn
+  absolute_links: info
+  unrecognized_links: info
+  links:
+    not_found: warn
+nav:
+  - Home: index.md
+  - Quickstart: quickstart.md
+  - Concepts:
+      - Vision: vision.md
+      - Threat model: threat-model.md
+  - Hardware:
+      - Connecting real hardware: hardware.md
+      - PyMeasure and QCoDeS: adapters.md
+      - Bluesky and ophyd: bluesky.md
+      - Realistic testing (EPICS, emulators): realistic-testing.md
+      - First bench (Pico rig): hardware-rig.md
+  - Benchmark:
+      - Labframe-Bench: benchmark.md
+      - Specification: benchmark-spec.md
+      - Leaderboard: leaderboard.md
+  - Project:
+      - One-pager: one-pager.md
+      - Releasing: releasing.md

@@ -63,3 +63,4 @@ web/*.tsbuildinfo
 # Labframe run stores
 .labframe/
 .venv/
+site/

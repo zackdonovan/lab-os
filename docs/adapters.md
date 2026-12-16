@@ -12,8 +12,8 @@ rehearsals on top. You write config, not code.
 | `labframe.adapters.qcodes:QcodesInstrument` | `pip install "labframe[qcodes]"` | any QCoDeS instrument | `param.get()` | `param.set(value)` |
 
 Neither library is imported until the adapter needs it, and drivers are constructed
-on first use. Runnable simulated configs: [examples/pymeasure_bench.yaml](../examples/pymeasure_bench.yaml)
-and [examples/qcodes_bench.yaml](../examples/qcodes_bench.yaml).
+on first use. Runnable simulated configs: [examples/pymeasure_bench.yaml](https://github.com/zackdonovan/lab-os/blob/main/examples/pymeasure_bench.yaml)
+and [examples/qcodes_bench.yaml](https://github.com/zackdonovan/lab-os/blob/main/examples/qcodes_bench.yaml).
 
 ## PyMeasure
 

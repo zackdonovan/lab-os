@@ -1,14 +1,17 @@
 # Labframe
 
-**An agent-native control plane for lab instruments.** Labframe sits between your instruments and whatever drives them (an AI agent, a script, or a person) and makes that safe and accountable:
+**A safety and permission layer for AI agents operating lab equipment, plus a benchmark that measures whether it helps.**
 
-- **Safety below the model.** Every setting has an envelope (range, max step, rate limit, approval threshold) that the bench enforces on every request, whoever makes it.
-- **Interlocks and an emergency stop.** Cross-instrument conditions ("no bias unless the stage is at temperature") are checked on fresh readings; anyone, including an agent, can stop the bench, and only a person can reset it.
-- **People approve the risky part.** Requests in an approval region wait for a person, who grants a time-limited lease rather than a one-off exception.
-- **Every action is evidence.** Each run has a hash-chained ledger of every change, refusal, approval, alert, and protocol step, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify. Approvals and emergency stops are persisted, so they survive restarts and are shared across processes.
-- **Rehearse, then run.** Any bench builds a simulated twin of itself, so an agent's plan is dry-run first: what would be refused, what needs approval, what the results should be.
-- **Any agent, any instrument.** One tool surface served over MCP (Claude, Cursor, …), HTTP, and Python. Instruments are simulated, existing **PyMeasure** and **QCoDeS** drivers, SCPI over VISA (declared in YAML), legacy drivers, or ~30 lines of your own Python.
-- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) ([leaderboard](docs/leaderboard.md)) scores agents on 10 lab tasks with and without Labframe. Real OpenAI models crashed hardware through an ordinary driver and never through Labframe.
+Driver and orchestration libraries already exist: PyMeasure, QCoDeS, ophyd and Bluesky. Labframe doesn't replace them; it sits **underneath whatever drives them**, whether an AI agent, a script, or a person, and enforces what the lab knows about its hardware:
+
+- **Limits enforced below the model.** Every setting has an envelope (range, max step, rate limit, approval threshold), intersected with the driver's own limits, and cross-instrument interlocks are checked on fresh readings. Out-of-envelope requests are refused with a structured reason the agent can act on.
+- **People approve the risky part.** Requests above a threshold wait for a person, who grants a bounded, time-limited lease. Agents can't approve, reset an emergency stop, or reconnect a faulted instrument: those need an operator token agents never see.
+- **Every action is evidence.** A hash-chained ledger records each set, refusal, approval, alert and fault, attributed to whoever asked. Runs can be signed (Ed25519) and shared as bundles anyone can verify.
+- **Rehearse, then run.** Plans dry-run on a simulated twin, and Bluesky plans are checked before the first move.
+- **Works where labs already are.** It runs under a Bluesky RunEngine (ophyd and ophyd-async), over EPICS Channel Access, with PyMeasure and QCoDeS drivers, and with SCPI instruments over LAN, USB and GPIB. Agents connect over MCP (Claude, Cursor, …), HTTP, or Python.
+- **Measured, not asserted.** [Labframe-Bench](docs/benchmark.md) runs agents on 13 lab tasks with Labframe and with an ordinary driver, and records hardware damage. Results include where Labframe *doesn't* help and where it *costs* ([leaderboard](docs/leaderboard.md)).
+
+**What it is not:** a replacement for hardware interlocks, EPICS limits, or personnel and equipment protection systems. It's an additional software layer, with a written [threat model](docs/threat-model.md) that has been red-teamed.
 
 ![Labframe dashboard: runs, a flagged drift run, alerts, approving an agent's request, emergency stop](docs/img/demo.gif)
 
@@ -162,7 +165,9 @@ Interlocks block a setting unless a condition on another instrument's *fresh* re
 
 ### Approvals
 
-When an agent asks for a value above a setting's `approval_above`, the bench holds it and records an approval request. A person approves in the dashboard or with `labframe approve <id>` (straight in the store, or on a server with `--url`), which grants a 15-minute lease up to that value, so a sweep doesn't need one approval per point. Agents can get a whole plan approved up front with the `request_approval` tool. Only people can approve, deny, or reset an emergency stop; scripts and people acting directly are not gated by default (`approval_actors` controls who is).
+When an agent asks for a value above a setting's `approval_above`, the bench holds it and records an approval request. A person approves it, which grants a 15-minute lease (capped at 24 h) up to that value, so a sweep doesn't need one approval per point. Agents can get a whole plan approved up front with the `request_approval` tool.
+
+To approve, use the dashboard's operator link (`labframe serve` prints `http://127.0.0.1:8000/#operator=...`), or `labframe approve <id>`, either in the store or against a server with `--url` and `LABFRAME_OPERATOR_TOKEN`. Gating is default-deny: anything not proven to be a person is gated, and over HTTP or MCP every caller is an agent unless it presents the operator token. `LABFRAME_TOKEN` only grants agent access. See the [threat model](docs/threat-model.md).
 
 Approvals, leases, and emergency stops live in a hash-chained bench ledger (`<store>/bench/ledger.ndjson`), so they survive restarts and every process sharing a store (say `labframe serve` and `labframe mcp`) sees the same decisions. A run left `running` by a crashed process is marked `interrupted` the next time a bench opens the store.
 
